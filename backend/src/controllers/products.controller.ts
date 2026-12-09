@@ -2,7 +2,7 @@ import { Request, Response } from "express";
 import { ProductService } from "../services/product.service";
 import { createSystemLog } from "../services/logging";
 import { prisma } from "../lib/prisma";
-import { SystemLogLevel } from "../services/logging";
+import { LogLevel } from "../types";
 import { CSV_COLUMNS, productsToCsv, generateFilename, createExportLog } from "../services/csv.service";
 
 const productService = new ProductService();
@@ -52,7 +52,7 @@ export async function searchProducts(req: Request, res: Response) {
     await createSystemLog({
       userId,
       apiConfigId: config.id,
-      level: SystemLogLevel.ERROR,
+      level: LogLevel.ERROR,
       message: `Product search failed: ${err.message}`,
       source: "product-service",
       meta: { filters },

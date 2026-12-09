@@ -45,7 +45,10 @@ export function ApiSettingsPage() {
   const [authorizeUrl, setAuthorizeUrl] = React.useState<string | null>(null);
 
   const redirectUri =
-    (config as any)?.redirectUri ?? "http://localhost:4000/api/auth/aliexpress/callback";
+    (config as any)?.redirectUri ??
+    (typeof window !== "undefined"
+      ? `${window.location.origin}/api/auth/aliexpress/callback`
+      : "/api/auth/aliexpress/callback");
 
   // Keep the form in sync once the saved config loads.
   React.useEffect(() => {

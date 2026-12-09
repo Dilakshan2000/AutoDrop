@@ -4,11 +4,11 @@ import { createSystemLog } from "./logging";
 import { decrypt } from "../lib/encryption";
 import {
   AliExpressProduct,
+  LogLevel,
   ProductSearchFilters,
   PaginatedSearchResult,
   ImportProgress,
 } from "../types";
-import { SystemLogLevel } from "./logging";
 
 const SHIPPING_FREE_KEYWORDS = ["free", "free shipping", "frei", "gratis"];
 const SHIPPING_PAID_KEYWORDS = ["paid", "shipping fee", "shipping cost"];
@@ -76,7 +76,7 @@ export class ProductService {
     await createSystemLog({
       userId,
       apiConfigId,
-      level: SystemLogLevel.INFO,
+      level: LogLevel.INFO,
       message: "Product search executed",
       source: "product-service",
       meta: { filters, resultCount: products.length, totalCount: result.totalCount },
@@ -188,7 +188,7 @@ export class ProductService {
             await createSystemLog({
               userId,
               apiConfigId,
-              level: SystemLogLevel.ERROR,
+              level: LogLevel.ERROR,
               message: `Failed to import product ${product.productId}`,
               source: "import-job",
               meta: { error: String(err) },
@@ -211,7 +211,7 @@ export class ProductService {
         await createSystemLog({
           userId,
           apiConfigId,
-          level: SystemLogLevel.WARN,
+          level: LogLevel.WARN,
           message: "Import cancelled by user",
           source: "import-job",
           meta: { jobId },
@@ -220,7 +220,7 @@ export class ProductService {
         await createSystemLog({
           userId,
           apiConfigId,
-          level: SystemLogLevel.ERROR,
+          level: LogLevel.ERROR,
           message: `Import job failed: ${err.message}`,
           source: "import-job",
           meta: { jobId },
@@ -232,7 +232,7 @@ export class ProductService {
     await createSystemLog({
       userId,
       apiConfigId,
-      level: SystemLogLevel.INFO,
+      level: LogLevel.INFO,
       message: "Import job completed",
       source: "import-job",
       meta: {

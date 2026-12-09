@@ -1,6 +1,6 @@
 import { prisma } from "../lib/prisma";
 import { createSystemLog } from "./logging";
-import { SystemLogLevel } from "./logging";
+import { LogLevel } from "../types";
 
 export const CSV_COLUMNS = [
   { key: "productId", label: "Product ID" },
@@ -86,7 +86,7 @@ export async function createExportLog({
   });
   await createSystemLog({
     userId,
-    level: SystemLogLevel.INFO,
+    level: LogLevel.INFO,
     message: `CSV exported: ${filename} (${productCount} products)`,
     source: "csv-export",
     meta: { filename, productCount, importJobId },

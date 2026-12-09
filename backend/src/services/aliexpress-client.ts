@@ -7,7 +7,7 @@ import {
   ProductSearchFilters,
   PaginatedSearchResult,
 } from "../types";
-import { SystemLogLevel, createSystemLog } from "./logging";
+import { createSystemLog } from "./logging";
 
 export class AliExpressApiError extends Error {
   code?: string | number;

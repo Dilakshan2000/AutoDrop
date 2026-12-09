@@ -10,7 +10,7 @@ import {
 import { prisma } from "../lib/prisma";
 import { encrypt, decrypt } from "../lib/encryption";
 import { createSystemLog } from "../services/logging";
-import { SystemLogLevel } from "../services/logging";
+import { LogLevel } from "../types";
 import { AliExpressClient } from "../services/aliexpress-client";
 import { env } from "../config/env";
 
@@ -33,7 +33,7 @@ export async function register(req: Request, res: Response) {
     data: { id: crypto.randomUUID(), email, password: passwordHash, name },
     select: { id: true, email: true, name: true, role: true },
   });
-  await createSystemLog({ userId: user.id, level: SystemLogLevel.INFO, message: "User registered", source: "auth" });
+  await createSystemLog({ userId: user.id, level: LogLevel.INFO, message: "User registered", source: "auth" });
   return res.status(201).json({ user });
 }
 
@@ -73,7 +73,7 @@ export async function login(req: Request, res: Response) {
     path: "/",
   });
 
-  await createSystemLog({ userId: user.id, level: SystemLogLevel.INFO, message: "User logged in", source: "auth" });
+  await createSystemLog({ userId: user.id, level: LogLevel.INFO, message: "User logged in", source: "auth" });
   return res.json({
     user: { id: user.id, email: user.email, name: user.name, role: user.role },
   });
@@ -220,7 +220,7 @@ export async function aliExpressCallback(req: Request, res: Response) {
     await createSystemLog({
       userId,
       apiConfigId: config.id,
-      level: SystemLogLevel.INFO,
+      level: LogLevel.INFO,
       message: "AliExpress OAuth completed",
       source: "auth",
     });
@@ -230,7 +230,7 @@ export async function aliExpressCallback(req: Request, res: Response) {
     await createSystemLog({
       userId,
       apiConfigId: config.id,
-      level: SystemLogLevel.ERROR,
+      level: LogLevel.ERROR,
       message: `AliExpress OAuth failed: ${err?.message}`,
       source: "auth",
       meta: { error: err?.message },
@@ -269,7 +269,7 @@ export async function saveApiConfig(req: Request, res: Response) {
   } else {
     config = await prisma.apiConfig.create({ data: { id: crypto.randomUUID(), userId, ...data } });
   }
-  await createSystemLog({ userId, apiConfigId: config.id, level: SystemLogLevel.INFO, message: "API config saved", source: "settings" });
+  await createSystemLog({ userId, apiConfigId: config.id, level: LogLevel.INFO, message: "API config saved", source: "settings" });
   return res.json({
     id: config.id,
     appKey: config.appKey,
@@ -320,14 +320,14 @@ export async function testApiConnection(req: Request, res: Response) {
       where: { id: config.id },
       data: { apiStatus: "AUTHORIZED", isAuthorized: true, lastSuccessfulRequest: new Date(), updatedAt: new Date() },
     });
-    await createSystemLog({ userId, apiConfigId: config.id, level: SystemLogLevel.INFO, message: "API connection test succeeded", source: "settings" });
+    await createSystemLog({ userId, apiConfigId: config.id, level: LogLevel.INFO, message: "API connection test succeeded", source: "settings" });
     return res.json({ ok: true, message: "API connection successful" });
   } catch (err: any) {
     await prisma.apiConfig.update({
       where: { id: config.id },
       data: { apiStatus: "ERROR", updatedAt: new Date() },
     });
-    await createSystemLog({ userId, apiConfigId: config.id, level: SystemLogLevel.ERROR, message: `API connection test failed: ${err.message}`, source: "settings" });
+    await createSystemLog({ userId, apiConfigId: config.id, level: LogLevel.ERROR, message: `API connection test failed: ${err.message}`, source: "settings" });
     return res.status(400).json({ ok: false, error: err.message });
   }
 }

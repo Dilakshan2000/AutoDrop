@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: autodrop-dropshipping-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: autodrop
+      POSTGRES_PASSWORD: autodrop_dev_password
+      POSTGRES_DB: autodrop
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - autodrop_dropshipping_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U autodrop -d autodrop"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  autodrop_dropshipping_pgdata:
