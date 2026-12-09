@@ -1,0 +1,429 @@
+import crypto from "crypto";
+import { env } from "../config/env";
+import { prisma } from "../lib/prisma";
+import { encrypt, decrypt } from "../lib/encryption";
+import {
+  AliExpressProduct,
+  ProductSearchFilters,
+  PaginatedSearchResult,
+} from "../types";
+import { SystemLogLevel, createSystemLog } from "./logging";
+
+export class AliExpressApiError extends Error {
+  code?: string | number;
+  subCode?: string;
+  subMsg?: string;
+  status?: number;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "AliExpressApiError";
+  }
+}
+
+/**
+ * AliExpress Open Platform - Dropshipping API Client
+ *
+ * Official endpoints used:
+ *   - POST {BASE}/?method=aliexpress.ds.text.search   (keyword product search)
+ *   - POST {BASE}/?method=aliexpress.ds.product.get   (full product details)
+ *
+ * Authentication: OAuth 2.0 access token + HMAC-SHA256 request signing.
+ * Signing: upper-case HMAC-SHA256 of all request parameters sorted by name,
+ *           keyed with the App Secret. Carries app_key, access_token, method,
+ *           timestamp, sign_method=sha256, sign.
+ */
+export class AliExpressClient {
+  private appKey: string;
+  private appSecret: string;
+  private accessToken: string | null;
+  private baseUrl: string;
+  private readonly defaultPageSize: number;
+
+  constructor({
+    appKey,
+    appSecret,
+    accessToken = null,
+    baseUrl = env.ALIEXPRESS_API_BASE,
+  }: {
+    appKey: string;
+    appSecret: string;
+    accessToken?: string | null;
+    baseUrl?: string;
+  }) {
+    this.appKey = appKey;
+    this.appSecret = appSecret;
+    this.accessToken = accessToken;
+    this.baseUrl = baseUrl;
+    this.defaultPageSize = env.ALIEXPRESS_DEFAULT_PAGE_SIZE;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Signing                                                           */
+  /* ------------------------------------------------------------------ */
+
+  private sign(params: Record<string, string>): string {
+    // Sort parameters by name, concatenate key+value, HMAC-SHA256 with appSecret,
+    // uppercase hex digest.
+    const sorted = Object.keys(params)
+      .sort()
+      .map((k) => `${k}${params[k]}`)
+      .join("");
+    return crypto
+      .createHmac("sha256", this.appSecret)
+      .update(sorted, "utf8")
+      .digest("hex")
+      .toUpperCase();
+  }
+
+  private buildCommonParams(method: string): Record<string, string> {
+    const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    return {
+      app_key: this.appKey,
+      method,
+      sign_method: "sha256",
+      timestamp,
+      ...(this.accessToken ? { access_token: this.accessToken } : {}),
+      v: "2.0",
+      format: "json",
+    };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  HTTP request with retry + exponential backoff                     */
+  /* ------------------------------------------------------------------ */
+
+  private async request<T = any>(
+    method: string,
+    params: Record<string, string>,
+    retries = 3
+  ): Promise<T> {
+    const common = this.buildCommonParams(method);
+    const allParams = { ...common, ...params };
+    allParams.sign = this.sign(allParams);
+
+    const url = `${this.baseUrl}?method=${encodeURIComponent(method)}`;
+
+    let lastError: any = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 30000);
+
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
+          body: new URLSearchParams(allParams).toString(),
+          signal: controller.signal,
+        });
+
+        clearTimeout(timeoutId);
+
+        const text = await res.text();
+        let data: any;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          throw new AliExpressApiError(
+            `Non-JSON response (HTTP ${res.status}): ${text.slice(0, 200)}`
+          );
+        }
+
+        // AliExpress wraps responses under "{method.replace('.', '_')}_response"
+        // or returns an {error_response}.
+        if (data.error_response) {
+          const err = data.error_response;
+          const apiErr = new AliExpressApiError(
+            err.sub_msg || err.msg || "AliExpress API error"
+          ) as AliExpressApiError;
+          apiErr.code = err.code;
+          apiErr.subCode = err.sub_code;
+          apiErr.subMsg = err.sub_msg;
+          apiErr.status = res.status;
+
+          // Auth errors -> throw so caller can refresh
+          if (apiErr.subCode && /invalid_session|access_token|invalid.access.token/i.test(String(apiErr.subCode))) {
+            throw apiErr;
+          }
+          throw apiErr;
+        }
+
+        return data;
+      } catch (err: any) {
+        lastError = err;
+        if (err instanceof AliExpressApiError && err.subCode && /invalid_session|access_token/i.test(String(err.subCode))) {
+          // Don't retry auth errors
+          throw err;
+        }
+        if (err.name === "AbortError") {
+          // timeout - retry
+          continue;
+        }
+        // network / transient - retry with backoff
+        if (attempt < retries) {
+          const backoffMs = Math.min(1000 * 2 ** attempt, 30000);
+          await new Promise((r) => setTimeout(r, backoffMs));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastError;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Token management                                                  */
+  /* ------------------------------------------------------------------ */
+
+  async getAccessToken(apiConfigId: string): Promise<string> {
+    // Fetch latest encrypted tokens from DB
+    const cfg = await prisma.apiConfig.findUnique({ where: { id: apiConfigId } });
+    if (!cfg) {
+      throw new Error("API config not found");
+    }
+    const token = cfg.accessToken ? decrypt(cfg.accessToken) : null;
+    const refreshToken = cfg.refreshToken ? decrypt(cfg.refreshToken) : null;
+    const expiresAt = cfg.tokenExpiresAt;
+
+    // If token still valid (with 5 min margin), use it. A manually pasted
+    // token has no stored expiry, so treat it as usable and let the API
+    // reject it if it has actually expired.
+    if (token && (!expiresAt || new Date(expiresAt).getTime() > Date.now() + 5 * 60 * 1000)) {
+      this.accessToken = token;
+      return token;
+    }
+
+    // Try refresh
+    if (refreshToken) {
+      try {
+        const refreshed = await this.refreshTokenFlow(refreshToken);
+        await prisma.apiConfig.update({
+          where: { id: apiConfigId },
+          data: {
+            accessToken: encrypt(refreshed.access_token),
+            refreshToken: refreshed.refresh_token
+              ? encrypt(refreshed.refresh_token)
+              : cfg.refreshToken,
+            tokenExpiresAt: refreshed.expires_in
+              ? new Date(Date.now() + refreshed.expires_in * 1000)
+              : null,
+            refreshExpiresAt: refreshed.refresh_expires_in
+              ? new Date(Date.now() + refreshed.refresh_expires_in * 1000)
+              : null,
+            isAuthorized: true,
+            apiStatus: "AUTHORIZED",
+            updatedAt: new Date(),
+          },
+        });
+        this.accessToken = refreshed.access_token;
+        return refreshed.access_token;
+      } catch (err: any) {
+        await createSystemLog({
+          level: "WARN",
+          message: "Token refresh failed, re-authorization required",
+          source: "api-client",
+          apiConfigId,
+          meta: { error: err?.message },
+        });
+        throw new Error("Access token expired and refresh failed. Please re-authorize.");
+      }
+    }
+
+    throw new Error("No valid access token. Please authorize the app first.");
+  }
+
+  private async refreshTokenFlow(refreshToken: string): Promise<any> {
+    const params: Record<string, string> = {
+      app_key: this.appKey,
+      method: "auth.token.refresh",
+      sign_method: "sha256",
+      timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+      refresh_token: refreshToken,
+      v: "2.0",
+      format: "json",
+    };
+    params.sign = this.sign(params);
+    const url = `${this.baseUrl}?method=auth.token.refresh`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
+      body: new URLSearchParams(params).toString(),
+    });
+    const data: any = await res.json();
+    if (data.error_response) throw new Error(data.error_response.sub_msg || "refresh failed");
+    return data.auth_token_refresh_response || data;
+  }
+
+  /**
+   * Exchange the OAuth authorization `code` (received on the callback URL)
+   * for an access token. Sends a signed server-to-server request.
+   */
+  async exchangeCodeForToken(code: string, redirectUri: string): Promise<any> {
+    const errors: string[] = [];
+
+    // Primary: TOP-style signed system method on /sync.
+    try {
+      const data = await this.request("aliexpress.system.oauth.token", {
+        code,
+        redirect_uri: redirectUri,
+      });
+      const resp = data?.aliexpress_system_oauth_token_response ?? data;
+      if (resp?.access_token) return resp;
+      if (resp?.error_response || resp?.code) {
+        errors.push(JSON.stringify(resp).slice(0, 200));
+      }
+    } catch (err: any) {
+      errors.push(err?.message ?? String(err));
+    }
+
+    // Fallback: REST /auth/token/create with signed params.
+    try {
+      const params: Record<string, string> = this.buildCommonParams("auth.token.create");
+      params.code = code;
+      params.redirect_uri = redirectUri;
+      params.sign = this.sign(params);
+      const restBase = this.baseUrl.replace(/\/sync$/, "");
+      const res = await fetch(`${restBase}/auth/token/create`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
+        },
+        body: new URLSearchParams(params).toString(),
+      });
+      const data: any = await res.json();
+      const resp = data?.auth_token_create_response ?? data;
+      if (resp?.access_token) return resp;
+      errors.push(JSON.stringify(data).slice(0, 200));
+    } catch (err: any) {
+      errors.push(err?.message ?? String(err));
+    }
+
+    throw new Error(`Token exchange failed: ${errors.join(" | ")}`);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Search: aliexpress.ds.text.search                                 */
+  /* ------------------------------------------------------------------ */
+
+  async searchProducts(
+    apiConfigId: string,
+    filters: ProductSearchFilters
+  ): Promise<PaginatedSearchResult> {
+    await this.getAccessToken(apiConfigId);
+
+    const pageSize = filters.pageSize ?? this.defaultPageSize;
+    const pageIndex = filters.pageIndex ?? 1;
+    const country = filters.destinationCountry ?? env.ALIEXPRESS_DEFAULT_COUNTRY;
+    const currency = filters.currency ?? env.ALIEXPRESS_DEFAULT_CURRENCY;
+    const locale = env.ALIEXPRESS_DEFAULT_LOCALE;
+
+    const params: Record<string, string> = {
+      keyword: filters.keyword ?? "",
+      countryCode: country,
+      currency,
+      local: locale,
+      page_size: String(pageSize),
+      page_index: String(pageIndex),
+    };
+
+    if (filters.sort) params.sort = filters.sort;
+
+    const data = await this.request("aliexpress.ds.text.search", params);
+    return this.normalizeSearchResponse(data);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Product detail: aliexpress.ds.product.get                         */
+  /* ------------------------------------------------------------------ */
+
+  async getProductDetails(
+    apiConfigId: string,
+    productId: string,
+    country?: string,
+    currency?: string
+  ): Promise<any> {
+    await this.getAccessToken(apiConfigId);
+
+    const params: Record<string, string> = {
+      product_id: productId,
+      ship_to_country: country ?? env.ALIEXPRESS_DEFAULT_COUNTRY,
+    };
+    if (currency) params.target_currency = currency;
+    const lang = env.ALIEXPRESS_DEFAULT_LOCALE.split("_")[0];
+    params.target_language = lang;
+
+    const data = await this.request("aliexpress.ds.product.get", params);
+    return data;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Response normalization                                            */
+  /* ------------------------------------------------------------------ */
+
+  private normalizeSearchResponse(data: any): PaginatedSearchResult {
+    const respKey = Object.keys(data).find((k) =>
+      k.toLowerCase().includes("text_search_response")
+    );
+    const resp = respKey ? data[respKey] : data;
+    const code = resp.code;
+
+    if (code !== "00" && code !== 0 && code !== "0") {
+      throw new AliExpressApiError(
+        resp.msg || `API returned code ${code}`
+      ) as AliExpressApiError;
+      // note: throw unreachable; kept for clarity
+    }
+
+    const dataBlock = resp.data ?? resp;
+    const productsRaw =
+      dataBlock?.products?.selection_search_product ?? dataBlock?.products ?? [];
+
+    const products: AliExpressProduct[] = Array.isArray(productsRaw)
+      ? productsRaw.map((p: any) => this.normalizeProduct(p))
+      : [];
+
+    const pageIndex = Number(dataBlock.pageIndex ?? dataBlock.page_index ?? 1);
+    const pageSize = Number(dataBlock.pageSize ?? dataBlock.page_size ?? products.length);
+    const totalCount = Number(dataBlock.totalCount ?? dataBlock.total_count ?? products.length);
+
+    return {
+      products,
+      pageIndex,
+      pageSize,
+      totalCount,
+      hasMore: pageIndex * pageSize < totalCount,
+    };
+  }
+
+  private normalizeProduct(p: any): AliExpressProduct {
+    // AliExpress dropshipping text search returns lowercase camel fields
+    const price = parseFloat(p.targetSalePrice ?? p.target_sale_price ?? "0") || undefined;
+    const origPrice = parseFloat(p.targetOriginalPrice ?? p.target_original_price ?? "0") || undefined;
+    const shippingPrice = origPrice && price ? Math.max(0, origPrice - price) : undefined;
+    const rating = parseFloat(p.score ?? p.product_rating ?? "0") || undefined;
+    const orders = p.orders ?? p.lastest_volume ?? null;
+
+    return {
+      productId: String(p.itemId ?? p.product_id ?? ""),
+      productTitle: p.title ?? p.product_title ?? null,
+      productUrl: p.itemUrl ?? p.product_url ?? null,
+      productImage: p.itemMainPic ?? p.product_main_image_url ?? null,
+      categoryId: p.categoryId ?? p.category_id ?? null,
+      categoryName: p.categoryName ?? p.category_name ?? null,
+      supplierPrice: price,
+      shippingPrice,
+      totalCost: price !== undefined ? price + (shippingPrice ?? 0) : undefined,
+      currency: p.targetOriginalPriceCurrency ?? p.currency_code ?? env.ALIEXPRESS_DEFAULT_CURRENCY,
+      productRating: rating,
+      ordersCount: String(orders ?? null),
+      shippingType: p.shippingType ?? p.shipping_type ?? null,
+      shippingMethod: p.shippingMethod ?? p.shipping_method ?? null,
+      destinationCountry: p.destinationCountry ?? p.destination_country ?? null,
+      estimatedDelivery: p.estimatedDelivery ?? p.estimated_delivery ?? null,
+      availableStock: p.availableStock ?? p.available_stock ?? null,
+      variants: p.variants ?? p.skus ?? null,
+      specifications: p.specifications ?? null,
+      productDescription: p.productDescription ?? p.product_description ?? null,
+    };
+  }
+}

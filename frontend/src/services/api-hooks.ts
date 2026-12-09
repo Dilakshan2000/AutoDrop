@@ -1,0 +1,383 @@
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  UseQueryOptions,
+} from "@tanstack/react-query";
+import { api } from "@/services/api";
+import type {
+  AliExpressProduct,
+  ProductSearchFilters,
+  PaginatedSearchResult,
+  ImportJobSummary,
+  Category,
+  DashboardStats,
+  ExportLog,
+  SystemLog,
+  User,
+  ApiConfig,
+} from "@/types";
+
+// ------------------------------------------------------------
+// Auth
+// ------------------------------------------------------------
+export type RegisterInput = { email: string; password: string; name?: string };
+export type LoginInput = { email: string; password: string };
+
+export function useMe(options?: UseQueryOptions<{ user: User }>) {
+  return useQuery({
+    queryKey: ["me"],
+    queryFn: async () => {
+      const { data } = await api.get<{ user: User }>("/auth/me");
+      return data;
+    },
+    ...options,
+  });
+}
+
+export function useRegister() {
+  return useMutation({
+    mutationFn: async (input: RegisterInput) => {
+      const { data } = await api.post("/auth/register", input);
+      return data;
+    },
+  });
+}
+
+export function useLogin() {
+  return useMutation({
+    mutationFn: async (input: LoginInput) => {
+      const { data } = await api.post("/auth/login", input);
+      return data;
+    },
+  });
+}
+
+export function useLogout() {
+  return useMutation({
+    mutationFn: async () => {
+      const { data } = await api.post("/auth/logout");
+      return data;
+    },
+  });
+}
+
+export function useRefresh() {
+  return useMutation({
+    mutationFn: async () => {
+      const { data } = await api.post("/auth/refresh");
+      return data;
+    },
+  });
+}
+
+// ------------------------------------------------------------
+// AliExpress OAuth
+// ------------------------------------------------------------
+export type AliExpressAuthorizeInput = { appKey: string };
+export type AliExpressAuthorizeOutput = { authorizeUrl: string; state: string };
+
+export function useAliExpressAuthorizeUrl() {
+  return useMutation({
+    mutationFn: async (input: AliExpressAuthorizeInput) => {
+      const { data } = await api.post<AliExpressAuthorizeOutput>("/auth/aliexpress/url", input);
+      return data;
+    },
+  });
+}
+
+// ------------------------------------------------------------
+// API Settings
+// ------------------------------------------------------------
+export type SaveApiConfigInput = {
+  appKey: string;
+  appSecret: string;
+  accessToken?: string;
+  refreshToken?: string;
+};
+
+export function useApiConfig() {
+  return useQuery({
+    queryKey: ["apiConfig"],
+    queryFn: async () => {
+      const { data } = await api.get<ApiConfig>("/settings/api");
+      return data;
+    },
+  });
+}
+
+export function useSaveApiConfig() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: SaveApiConfigInput) => {
+      const { data } = await api.post<ApiConfig>("/settings/api", input);
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["apiConfig"] });
+    },
+  });
+}
+
+export function useTestApiConnection() {
+  return useMutation({
+    mutationFn: async () => {
+      const { data } = await api.post<{ ok: boolean; message?: string; error?: string }>("/settings/api/test");
+      return data;
+    },
+  });
+}
+
+// ------------------------------------------------------------
+// Products - Search
+// ------------------------------------------------------------
+export function useProductSearch(filters: ProductSearchFilters, enabled = true) {
+  return useQuery({
+    queryKey: ["products", "search", filters],
+    queryFn: async () => {
+      const { data } = await api.post<PaginatedSearchResult>("/products/search", filters);
+      return data;
+    },
+    enabled: enabled && Boolean(filters.keyword),
+  });
+}
+
+export type SearchProductResponse = PaginatedSearchResult;
+
+// ------------------------------------------------------------
+// Products - Import
+// ------------------------------------------------------------
+export type ImportProductsInput = {
+  keyword?: string;
+  categoryId?: string;
+  categoryName?: string;
+  shippingType?: "free" | "paid" | "any";
+  minRating?: number;
+  minPrice?: number;
+  maxPrice?: number;
+  minOrders?: number;
+  destinationCountry?: string;
+  currency?: string;
+  requestedCount?: number;
+};
+
+export type ImportProductsOutput = { jobId: string; status: string };
+
+export function useImportProducts() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: ImportProductsInput) => {
+      const { data } = await api.post<ImportProductsOutput>("/products/import", input);
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["products", "import-jobs"] });
+      qc.invalidateQueries({ queryKey: ["products"] });
+    },
+  });
+}
+
+// ------------------------------------------------------------
+// Products - Import Jobs
+// ------------------------------------------------------------
+export function useImportJobs(limit = 20, offset = 0) {
+  return useQuery({
+    queryKey: ["products", "import-jobs", limit, offset],
+    queryFn: async () => {
+      const { data } = await api.get<{ jobs: ImportJobSummary[]; total: number }>("/products/jobs", {
+        params: { limit, offset },
+      });
+      return data;
+    },
+  });
+}
+
+export function useImportJob(id: string, enabled = true) {
+  return useQuery({
+    queryKey: ["products", "import-job", id],
+    queryFn: async () => {
+      const { data } = await api.get<ImportJobSummary & { products: AliExpressProduct[] }>(`/products/jobs/${id}`);
+      return data;
+    },
+    enabled: enabled && Boolean(id),
+  });
+}
+
+export function useCancelImportJob() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { data } = await api.post<{ ok: boolean }>(`/products/jobs/${id}/cancel`);
+      return data;
+    },
+    onSuccess: (_, id) => {
+      qc.invalidateQueries({ queryKey: ["products", "import-jobs"] });
+      qc.invalidateQueries({ queryKey: ["products", "import-job", id] });
+    },
+  });
+}
+
+// ------------------------------------------------------------
+// Products - Imported Products (CRUD)
+// ------------------------------------------------------------
+export type GetProductsParams = {
+  page?: number;
+  pageSize?: number;
+  sortBy?: string;
+  sortOrder?: "asc" | "desc";
+  search?: string;
+  category?: string;
+  onlyImported?: boolean;
+  importJobId?: string;
+};
+
+export type GetProductsResponse = {
+  products: AliExpressProduct[];
+  total: number;
+  page: number;
+  pageSize: number;
+};
+
+export function useProducts(params: GetProductsParams = {}) {
+  return useQuery({
+    queryKey: ["products", params],
+    queryFn: async () => {
+      const { data } = await api.get<GetProductsResponse>("/products", { params });
+      return data;
+    },
+  });
+}
+
+export function useProduct(id: string, enabled = true) {
+  return useQuery({
+    queryKey: ["products", id],
+    queryFn: async () => {
+      const { data } = await api.get<AliExpressProduct>(`/products/${id}`);
+      return data;
+    },
+    enabled: enabled && Boolean(id),
+  });
+}
+
+export function useDeleteProduct() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { data } = await api.delete<{ ok: boolean }>(`/products/${id}`);
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["products"] });
+    },
+  });
+}
+
+export function useDeleteProducts() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (ids: string[]) => {
+      const { data } = await api.delete<{ deleted: number }>("/products", { data: { ids } } as any);
+      return data.deleted;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["products"] });
+    },
+  });
+}
+
+// ------------------------------------------------------------
+// CSV Export
+// ------------------------------------------------------------
+export type ExportInput = {
+  ids?: string[];
+  importJobId?: string;
+  columns?: string[];
+};
+
+export type ExportPreviewResponse = {
+  preview: string;
+  columns: string[];
+  totalProducts: number;
+};
+
+export function usePreviewExport() {
+  return useMutation({
+    mutationFn: async (input: ExportInput) => {
+      const { data } = await api.post<ExportPreviewResponse>("/export/preview", input);
+      return data;
+    },
+  });
+}
+
+export function useExportProducts() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: ExportInput) => {
+      const { data } = await api.post<Blob>("/export", input, {
+        responseType: "blob",
+      });
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["export", "logs"] });
+    },
+  });
+}
+
+export function useExportLogs(limit = 50, offset = 0) {
+  return useQuery({
+    queryKey: ["export", "logs", limit, offset],
+    queryFn: async () => {
+      const { data } = await api.get<{ logs: ExportLog[]; total: number }>("/export/logs", {
+        params: { limit, offset },
+      });
+      return data;
+    },
+  });
+}
+
+// ------------------------------------------------------------
+// Categories
+// ------------------------------------------------------------
+export function useCategories() {
+  return useQuery({
+    queryKey: ["categories"],
+    queryFn: async () => {
+      const { data } = await api.get<Category[]>("/categories");
+      return data;
+    },
+  });
+}
+
+// ------------------------------------------------------------
+// Dashboard Stats
+// ------------------------------------------------------------
+export function useDashboardStats() {
+  return useQuery({
+    queryKey: ["dashboard", "stats"],
+    queryFn: async () => {
+      const { data } = await api.get<DashboardStats>("/dashboard/stats");
+      return data;
+    },
+  });
+}
+
+// ------------------------------------------------------------
+// System Logs
+// ------------------------------------------------------------
+export type GetSystemLogsParams = {
+  limit?: number;
+  offset?: number;
+  level?: string;
+  source?: string;
+};
+
+export function useSystemLogs(params: GetSystemLogsParams = {}) {
+  return useQuery({
+    queryKey: ["logs", params],
+    queryFn: async () => {
+      const { data } = await api.get<{ logs: SystemLog[]; total: number }>("/logs", { params });
+      return data;
+    },
+  });
+}
