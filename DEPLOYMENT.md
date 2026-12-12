@@ -125,10 +125,18 @@ Set this environment variable for Production (and Preview if needed):
 
 | Variable | Value |
 | --- | --- |
-| `VITE_API_URL` | `https://<service>.onrender.com/api` |
+| `VITE_API_URL` | `https://autodrop-idqj.onrender.com` |
 
-`VITE_API_BASE` is still supported as a fallback. Redeploy after changing it,
-because Vite inlines `VITE_*` values at build time.
+The app appends `/api` itself and will not duplicate it if the value already ends
+in `/api`, so both `https://autodrop-idqj.onrender.com` and
+`https://autodrop-idqj.onrender.com/api` are valid. All backend calls (auth,
+products, import, export, settings, logs) go through one Axios instance built
+from this value.
+
+A committed `frontend/.env.production` sets the same origin so production builds
+work even if the dashboard variable is missing; a dashboard/platform value takes
+precedence. Redeploy after changing it, because Vite inlines `VITE_*` values at
+build time.
 
 Do not put backend secrets in any `VITE_*` variable; those values are embedded in
 the public JavaScript bundle.
@@ -138,7 +146,7 @@ the public JavaScript bundle.
 Register this URL in the AliExpress Open Platform app dashboard:
 
 ```text
-https://<service>.onrender.com/api/auth/aliexpress/callback
+https://autodrop-idqj.onrender.com/api/auth/aliexpress/callback
 ```
 
 It must exactly match `ALIEXPRESS_REDIRECT_URI`. After the OAuth flow, the backend

@@ -9,6 +9,7 @@ import {
   useAliExpressAuthorizeUrl,
 } from "@/services/api-hooks";
 import { useToast } from "@/hooks/use-toast";
+import { API_BASE } from "@/services/api";
 import {
   Card,
   CardContent,
@@ -44,11 +45,11 @@ export function ApiSettingsPage() {
   });
   const [authorizeUrl, setAuthorizeUrl] = React.useState<string | null>(null);
 
+  // The backend returns the authoritative redirect URI. Fall back to the API
+  // base (which already ends in /api) rather than the frontend origin.
   const redirectUri =
     (config as any)?.redirectUri ??
-    (typeof window !== "undefined"
-      ? `${window.location.origin}/api/auth/aliexpress/callback`
-      : "/api/auth/aliexpress/callback");
+    `${API_BASE}/auth/aliexpress/callback`;
 
   // Keep the form in sync once the saved config loads.
   React.useEffect(() => {

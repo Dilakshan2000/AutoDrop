@@ -2,13 +2,29 @@
 
 import axios from "axios";
 
-// VITE_API_URL is the deployed backend origin (e.g. https://<service>.onrender.com/api).
+// VITE_API_URL is the deployed backend origin, e.g. https://autodrop-idqj.onrender.com.
+// It may also be given with the /api suffix already included; the normalizer below
+// guarantees the final base ends with exactly one /api so requests never duplicate it.
 // VITE_API_BASE is kept for backwards compatibility; "/api" is the local/dev proxy default.
-const API_BASE = (
-  import.meta.env.VITE_API_URL ??
-  import.meta.env.VITE_API_BASE ??
-  "/api"
-).replace(/\/+$/, "");
+const RAW_API_URL = String(
+  import.meta.env.VITE_API_URL ?? import.meta.env.VITE_API_BASE ?? ""
+).trim();
+
+function normalizeApiBase(raw: string): string {
+  if (!raw) return "/api";
+  const trimmed = raw.replace(/\/+$/, "");
+  return /\/api$/i.test(trimmed) ? trimmed : `${trimmed}/api`;
+}
+
+export const API_BASE = normalizeApiBase(RAW_API_URL);
+
+if (import.meta.env.PROD && !RAW_API_URL) {
+  // Fail loudly instead of silently sending API calls to the frontend origin.
+  console.error(
+    "[api] VITE_API_URL is not set. API requests will hit the frontend origin instead of the backend. " +
+      "Set VITE_API_URL to the backend origin (e.g. https://your-service.onrender.com)."
+  );
+}
 
 export const api = axios.create({
   baseURL: API_BASE,
