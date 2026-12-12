@@ -1,0 +1,31 @@
+# Render Blueprint for the AutoDrop backend.
+# Optional: the service can also be created from the Render dashboard with the
+# same settings. This file is the source of truth for those settings.
+#
+# NOTE: Do NOT set NODE_ENV=production here. Render applies environment
+# variables to the build as well as the runtime, and a production NODE_ENV makes
+# `npm install` skip devDependencies, which removes TypeScript and breaks
+# `npm run build`. The app detects production at runtime from Render's `RENDER`
+# marker instead (see backend/src/config/env.ts).
+
+services:
+  - type: web
+    name: autodrop-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: FRONTEND_URL
+        value: https://auto-drop-mql6.vercel.app
+      - key: ALIEXPRESS_REDIRECT_URI
+        sync: false

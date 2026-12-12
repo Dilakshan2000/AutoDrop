@@ -14,6 +14,30 @@ import { LogLevel } from "../types";
 import { AliExpressClient } from "../services/aliexpress-client";
 import { env } from "../config/env";
 
+const isProduction = env.NODE_ENV === "production";
+
+/**
+ * In production the SPA is served from a different origin (Vercel) than the
+ * API (Render), so auth cookies must be SameSite=None; Secure. Local dev keeps
+ * SameSite=Lax over http.
+ */
+function sessionCookieOptions(maxAge: number) {
+  return {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: (isProduction ? "none" : "lax") as "none" | "lax",
+    maxAge,
+    path: "/",
+  };
+}
+
+const clearCookieOptions = {
+  httpOnly: true,
+  secure: isProduction,
+  sameSite: (isProduction ? "none" : "lax") as "none" | "lax",
+  path: "/",
+};
+
 export async function register(req: Request, res: Response) {
   const { email, password, name } = req.body as {
     email: string;
@@ -52,26 +76,14 @@ export async function login(req: Request, res: Response) {
     ipAddress: req.ip,
     userAgent: req.get("user-agent"),
   });
-  const refreshToken = generateRefreshToken();
+  const refreshToken = generateRefreshToken(user.id);
   const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   await prisma.refreshToken.create({
     data: { id: crypto.randomUUID(), userId: user.id, token: refreshToken, expiresAt: refreshExpiresAt },
   });
 
-  res.cookie(AUTH_COOKIE, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: env.NODE_ENV === "production",
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-    path: "/",
-  });
-  res.cookie(REFRESH_COOKIE, refreshToken, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: env.NODE_ENV === "production",
-    maxAge: 30 * 24 * 60 * 60 * 1000,
-    path: "/",
-  });
+  res.cookie(AUTH_COOKIE, token, sessionCookieOptions(7 * 24 * 60 * 60 * 1000));
+  res.cookie(REFRESH_COOKIE, refreshToken, sessionCookieOptions(30 * 24 * 60 * 60 * 1000));
 
   await createSystemLog({ userId: user.id, level: LogLevel.INFO, message: "User logged in", source: "auth" });
   return res.json({
@@ -82,8 +94,8 @@ export async function login(req: Request, res: Response) {
 export async function logout(req: Request, res: Response) {
   const token = req.cookies?.[AUTH_COOKIE];
   if (token) await revokeSession(token);
-  res.clearCookie(AUTH_COOKIE, { path: "/" });
-  res.clearCookie(REFRESH_COOKIE, { path: "/" });
+  res.clearCookie(AUTH_COOKIE, clearCookieOptions);
+  res.clearCookie(REFRESH_COOKIE, clearCookieOptions);
   return res.json({ ok: true });
 }
 
@@ -102,28 +114,29 @@ export async function refresh(req: Request, res: Response) {
   if (!rt || rt.revokedAt || rt.expiresAt < new Date()) {
     return res.status(401).json({ error: "Refresh token invalid" });
   }
-  // refresh token payload type is "refresh", verifyAccessToken checks type access -> returns null.
-  // Instead decode manually:
-  let decoded: { sub?: string } | null = null;
+  // The refresh token is signed with type "refresh" and the user id as `sub`.
+  let decoded: { sub?: string; type?: string } | null = null;
   try {
     decoded = (await import("jsonwebtoken")).default.verify(
       refreshToken,
       env.JWT_SECRET
-    ) as { sub?: string };
+    ) as { sub?: string; type?: string };
   } catch {
     return res.status(401).json({ error: "Refresh token invalid" });
   }
-  if (!decoded?.sub) return res.status(401).json({ error: "Refresh token invalid" });
+  if (decoded?.type !== "refresh" || decoded?.sub !== rt.userId) {
+    return res.status(401).json({ error: "Refresh token invalid" });
+  }
 
   await prisma.refreshToken.update({ where: { token: refreshToken }, data: { revokedAt: new Date() } });
-  const { session, token } = await createSession({ userId: decoded.sub, ipAddress: req.ip, userAgent: req.get("user-agent") });
-  const newRefresh = generateRefreshToken();
+  const { session, token } = await createSession({ userId: rt.userId, ipAddress: req.ip, userAgent: req.get("user-agent") });
+  const newRefresh = generateRefreshToken(rt.userId);
   await prisma.refreshToken.create({
-    data: { id: crypto.randomUUID(), userId: decoded.sub, token: newRefresh, expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) },
+    data: { id: crypto.randomUUID(), userId: rt.userId, token: newRefresh, expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) },
   });
 
-  res.cookie(AUTH_COOKIE, token, { httpOnly: true, sameSite: "lax", secure: env.NODE_ENV === "production", maxAge: 7 * 24 * 60 * 60 * 1000, path: "/" });
-  res.cookie(REFRESH_COOKIE, newRefresh, { httpOnly: true, sameSite: "lax", secure: env.NODE_ENV === "production", maxAge: 30 * 24 * 60 * 60 * 1000, path: "/" });
+  res.cookie(AUTH_COOKIE, token, sessionCookieOptions(7 * 24 * 60 * 60 * 1000));
+  res.cookie(REFRESH_COOKIE, newRefresh, sessionCookieOptions(30 * 24 * 60 * 60 * 1000));
   return res.json({ ok: true });
 }
 

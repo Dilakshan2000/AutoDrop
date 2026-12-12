@@ -19,13 +19,21 @@ export async function comparePassword(
 }
 
 export function generateAccessToken(userId: string): string {
-  return jwt.sign({ sub: userId, type: "access" }, env.JWT_SECRET, {
-    expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions["expiresIn"],
-  });
+  return jwt.sign(
+    // `jti` keeps tokens unique even when two logins happen in the same second
+    // (Session.token is UNIQUE).
+    { sub: userId, type: "access", jti: crypto.randomUUID() },
+    env.JWT_SECRET,
+    { expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions["expiresIn"] }
+  );
 }
 
-export function generateRefreshToken(): string {
-  return jwt.sign({ type: "refresh" }, env.JWT_SECRET, { expiresIn: "30d" });
+export function generateRefreshToken(userId: string): string {
+  return jwt.sign(
+    { sub: userId, type: "refresh", jti: crypto.randomUUID() },
+    env.JWT_SECRET,
+    { expiresIn: "30d" }
+  );
 }
 
 export async function verifyAccessToken(token: string): Promise<string | null> {

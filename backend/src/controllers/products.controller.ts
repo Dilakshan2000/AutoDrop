@@ -164,7 +164,10 @@ export async function importProducts(req: Request, res: Response) {
         },
       });
     }
-  })();
+  })().catch((err) => {
+    // Background work must never become an unhandled rejection.
+    console.error("Import job background task failed:", err);
+  });
 }
 
 export async function getImportJob(req: Request, res: Response) {

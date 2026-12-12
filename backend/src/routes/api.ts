@@ -1,55 +1,75 @@
-import { Router } from "express";
+import { Router, RequestHandler } from "express";
 import * as authCtrl from "../controllers/auth.controller";
 import * as prodCtrl from "../controllers/products.controller";
 import { requireAuth } from "../middleware/auth";
 
 const router = Router();
 
+/**
+ * Express 4 does not catch rejected promises from async handlers. Forward them
+ * to the error middleware instead of letting them become unhandled rejections
+ * that can terminate the process.
+ */
+const wrap =
+  (handler: RequestHandler): RequestHandler =>
+  (req, res, next) =>
+    Promise.resolve(handler(req, res, next)).catch(next);
+
 /* Auth - public */
-router.post("/auth/register", authCtrl.register);
-router.post("/auth/login", authCtrl.login);
-router.post("/auth/logout", authCtrl.logout);
-router.post("/auth/refresh", authCtrl.refresh);
-router.get("/auth/me", authCtrl.me);
+router.post("/auth/register", wrap(authCtrl.register));
+router.post("/auth/login", wrap(authCtrl.login));
+router.post("/auth/logout", wrap(authCtrl.logout));
+router.post("/auth/refresh", wrap(authCtrl.refresh));
+router.get("/auth/me", wrap(authCtrl.me));
 
 /* Auth - AliExpress OAuth */
-router.post("/auth/aliexpress/url", requireAuth, authCtrl.aliExpressAuthorizeUrl);
-router.get("/auth/aliexpress/callback", authCtrl.aliExpressCallback);
+router.post("/auth/aliexpress/url", requireAuth, wrap(authCtrl.aliExpressAuthorizeUrl));
+router.get("/auth/aliexpress/callback", wrap(authCtrl.aliExpressCallback));
 
 /* API Settings - protected */
-router.get("/settings/api", requireAuth, authCtrl.getApiConfig);
-router.post("/settings/api", requireAuth, authCtrl.saveApiConfig);
-router.post("/settings/api/test", requireAuth, authCtrl.testApiConnection);
+router.get("/settings/api", requireAuth, wrap(authCtrl.getApiConfig));
+router.post("/settings/api", requireAuth, wrap(authCtrl.saveApiConfig));
+router.post("/settings/api/test", requireAuth, wrap(authCtrl.testApiConnection));
 
 /* Products - protected */
-router.post("/products/search", requireAuth, prodCtrl.searchProducts);
-router.post("/products/import", requireAuth, prodCtrl.importProducts);
-router.get("/products/jobs", requireAuth, prodCtrl.listImportJobs);
-router.get("/products/jobs/:id", requireAuth, prodCtrl.getImportJob);
-router.post("/products/jobs/:id/cancel", requireAuth, prodCtrl.cancelImportJob);
-router.get("/products", requireAuth, prodCtrl.getProducts);
-router.get("/products/:id", requireAuth, prodCtrl.getProduct);
-router.delete("/products/:id", requireAuth, prodCtrl.deleteProduct);
-router.delete("/products", requireAuth, prodCtrl.deleteProducts);
+router.post("/products/search", requireAuth, wrap(prodCtrl.searchProducts));
+router.post("/products/import", requireAuth, wrap(prodCtrl.importProducts));
+router.get("/products/jobs", requireAuth, wrap(prodCtrl.listImportJobs));
+router.get("/products/jobs/:id", requireAuth, wrap(prodCtrl.getImportJob));
+router.post("/products/jobs/:id/cancel", requireAuth, wrap(prodCtrl.cancelImportJob));
+router.get("/products", requireAuth, wrap(prodCtrl.getProducts));
+router.get("/products/:id", requireAuth, wrap(prodCtrl.getProduct));
+router.delete("/products/:id", requireAuth, wrap(prodCtrl.deleteProduct));
+router.delete("/products", requireAuth, wrap(prodCtrl.deleteProducts));
 
 /* CSV Export - protected */
-router.post("/export/preview", requireAuth, prodCtrl.previewExport);
-router.post("/export", requireAuth, prodCtrl.exportProducts);
-router.get("/export/logs", requireAuth, prodCtrl.getExportLogs);
+router.post("/export/preview", requireAuth, wrap(prodCtrl.previewExport));
+router.post("/export", requireAuth, wrap(prodCtrl.exportProducts));
+router.get("/export/logs", requireAuth, wrap(prodCtrl.getExportLogs));
 
 /* Categories - protected */
-router.get("/categories", requireAuth, prodCtrl.getCategories);
+router.get("/categories", requireAuth, wrap(prodCtrl.getCategories));
 
 /* Dashboard - protected */
-router.get("/dashboard/stats", requireAuth, prodCtrl.getDashboardStats);
+router.get("/dashboard/stats", requireAuth, wrap(prodCtrl.getDashboardStats));
 
 /* System logs - protected */
-router.get("/logs", requireAuth, async (req, res) => {
-  const userId = (req as any).user?.id;
-  const { limit = 100, offset = 0, level, source } = req.query as any;
-  const { getSystemLogs } = await import("../services/logging");
-  const result = await getSystemLogs({ userId, limit: Number(limit), offset: Number(offset), level, source });
-  return res.json(result);
-});
+router.get(
+  "/logs",
+  requireAuth,
+  wrap(async (req, res) => {
+    const userId = (req as any).user?.id;
+    const { limit = 100, offset = 0, level, source } = req.query as any;
+    const { getSystemLogs } = await import("../services/logging");
+    const result = await getSystemLogs({
+      userId,
+      limit: Number(limit),
+      offset: Number(offset),
+      level,
+      source,
+    });
+    return res.json(result);
+  })
+);
 
 export default router;

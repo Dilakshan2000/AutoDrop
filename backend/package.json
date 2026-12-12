@@ -4,15 +4,20 @@
   "private": true,
   "description": "AliExpress Dropshipping Product Research & CSV Importer backend",
   "main": "dist/index.js",
+  "engines": {
+    "node": ">=24.0.0 <25.0.0"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
-    "start": "node dist/index.js",
+    "start": "prisma migrate deploy && node dist/index.js",
+    "start:app": "node dist/index.js",
     "postinstall": "prisma generate",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate deploy",
+    "migrate": "prisma migrate deploy",
     "prisma:studio": "prisma studio",
-    "test": "vitest run"
+    "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
     "@prisma/client": "^5.19.0",
@@ -24,8 +29,8 @@
     "express-validator": "^7.2.0",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
-    "rate-limiter-flexible": "^5.0.3",
-    "zod": "^3.23.8"
+    "prisma": "^5.19.0",
+    "rate-limiter-flexible": "^5.0.3"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
@@ -34,10 +39,9 @@
     "@types/cookie-parser": "^1.4.7",
     "@types/jsonwebtoken": "^9.0.7",
     "@types/node": "^22.7.0",
-    "prisma": "^5.19.0",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0",
-    "vitest": "^2.0.0"
+    "vitest": "^4.1.12"
   },
   "allowScripts": {
     "@prisma/client": true,

@@ -1,97 +1,178 @@
 # Deployment
 
-The repository root is this folder. `vercel.json` deploys two Vercel Services:
+AutoDrop is deployed as two apps from this monorepo:
 
-| Service | Framework | Root | Public path |
+| App | Platform | Root | Public URL |
 | --- | --- | --- | --- |
-| `backend` | Express | `backend/` | `/api/*` |
-| `frontend` | Vite | `frontend/` | `/*` |
+| Frontend (React + Vite) | Vercel | `frontend/` | `https://auto-drop-mql6.vercel.app` |
+| Backend (Express + Prisma) | Render | `backend/` | `https://<service>.onrender.com` |
 
-Both services are public. There are no service bindings: the browser calls `/api` on the
-same origin, and the top-level rewrite sends that traffic to the backend. Bindings only
-work from server-side function code, and this app has no server-side service-to-service
-calls.
+The repository root is this folder (`packages/`). The backend is a long-running
+Node process on Render, so background import jobs keep running after the HTTP
+response is sent. The frontend calls the Render API directly; there is no
+Vercel-to-Render proxy.
 
-## 1. Local Postgres
+## 1. Local development
 
 ```powershell
 docker compose up -d
 cd backend
-npx prisma migrate dev
+Copy-Item .env.example .env   # then fill in the values
+npx prisma migrate deploy
 npm run dev
 ```
 
-`backend/.env` points at the local container:
+In a second terminal:
 
-```text
-postgresql://autodrop:autodrop_dev_password@127.0.0.1:5433/autodrop?schema=public
+```powershell
+cd frontend
+npm install
+npm run dev
 ```
 
-The old SQLite file (`backend/prisma/dev.db`) is no longer used.
+Vite proxies `/api` to `http://localhost:4000`, so no frontend env var is needed
+locally.
 
-## 2. Production database
+## 2. Database
 
-Create a hosted Postgres database (Neon, Vercel Postgres, Supabase, etc.), then apply the
-migration with the **direct/non-pooled** connection string:
+Use a hosted PostgreSQL database (Render Postgres, Neon, Supabase, etc.). Use the
+**direct/non-pooled** connection string for `DATABASE_URL` on Render: migrations
+run at startup and pooled PgBouncer URLs can reject them. Prisma maintains its
+own connection pool.
+
+Migrations are applied automatically by `npm start`:
+
+```json
+"start": "prisma migrate deploy && node dist/index.js"
+```
+
+The initial migration is `backend/prisma/migrations/20261209095026_init`. It only
+creates tables, indexes, and foreign keys; it does not drop or reset data.
+
+To apply migrations manually against a direct URL:
 
 ```powershell
 cd backend
-$env:DATABASE_URL="postgresql://USER:PASSWORD@HOST/DB?sslmode=require"
-npx prisma migrate deploy
+$env:DATABASE_URL="postgresql://USER:PASSWORD@HOST:5432/DB?sslmode=require"
+npm run prisma:migrate
 ```
 
-After migrating, set the runtime `DATABASE_URL` in Vercel. For serverless traffic, prefer
-the provider's pooled connection string (for Neon, the `-pooler` host). The migration
-command above should still use the direct host.
+## 3. Render backend
 
-## 3. Vercel environment variables
+Create a **Web Service**:
 
-Set these for Production (and Preview if you want previews to work):
+| Setting | Value |
+| --- | --- |
+| Language / Runtime | Node |
+| Branch | `main` |
+| Root Directory | `backend` |
+| Build Command | `npm install && npm run build` |
+| Start Command | `npm start` |
+| Health Check Path | `/health` |
+
+Do **not** set `NODE_ENV=production` in Render. Render applies environment
+variables to the build as well as the runtime, and a production `NODE_ENV` makes
+`npm install` skip `devDependencies`, which removes TypeScript and breaks
+`npm run build`. The app detects production at runtime from Render's `RENDER`
+environment marker instead, so `SameSite=None; Secure` cookies and strict CORS
+still apply.
+
+`package.json` pins Node to `>=24.0.0 <25.0.0` to match Render's current default
+and the version used for local testing.
+
+The same settings are available as a Blueprint in `render.yaml`.
+
+### Required environment variables
+
+| Variable | Example / notes |
+| --- | --- |
+| `DATABASE_URL` | Direct PostgreSQL connection string |
+| `JWT_SECRET` | Random string, at least 32 characters |
+| `ENCRYPTION_KEY` | Random string, at least 32 characters |
+| `FRONTEND_URL` | `https://auto-drop-mql6.vercel.app` |
+| `ALIEXPRESS_REDIRECT_URI` | `https://<service>.onrender.com/api/auth/aliexpress/callback` |
+| `JWT_EXPIRES_IN` | Optional, default `7d` |
+
+Generate secrets with:
+
+```powershell
+node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+```
+
+Do **not** set `PORT`; Render injects it and the server binds to `0.0.0.0`.
+
+`FRONTEND_URL` may be a comma-separated list if you also want Vercel preview
+deployments to call the API.
+
+### Health check
+
+`GET /health` returns:
+
+```json
+{ "status": "ok", "service": "autodrop-backend", "db": "up", "uptimeSeconds": 12, "timestamp": "..." }
+```
+
+It returns HTTP `503` with `"db": "down"` when the database is unreachable. No
+credentials or connection details are exposed.
+
+## 4. Vercel frontend
+
+Import the repository into Vercel with **Root Directory = the repository root**
+(`packages/`), or `frontend/` if you prefer a single-app project. The root
+`vercel.json` builds `frontend/` and rewrites client-side routes to `index.html`.
+
+Set this environment variable for Production (and Preview if needed):
 
 | Variable | Value |
 | --- | --- |
-| `DATABASE_URL` | Hosted Postgres connection string |
-| `JWT_SECRET` | Random string, at least 32 characters |
-| `ENCRYPTION_KEY` | Random string, at least 32 characters |
-| `FRONTEND_URL` | `https://<your-domain>` |
-| `ALIEXPRESS_REDIRECT_URI` | `https://<your-domain>/api/auth/aliexpress/callback` |
+| `VITE_API_URL` | `https://<service>.onrender.com/api` |
 
-Add the same callback URL to the AliExpress Open Platform app configuration.
+`VITE_API_BASE` is still supported as a fallback. Redeploy after changing it,
+because Vite inlines `VITE_*` values at build time.
 
-Vercel sets `NODE_ENV=production` automatically. Do not set it manually: npm may then
-skip devDependencies, and the `postinstall` step that runs `prisma generate` will fail.
+Do not put backend secrets in any `VITE_*` variable; those values are embedded in
+the public JavaScript bundle.
 
-`JWT_SECRET` and `ENCRYPTION_KEY` are required at startup. Changing `ENCRYPTION_KEY`
-invalidates previously encrypted AliExpress tokens.
+## 5. AliExpress callback
 
-## 4. Deploy
+Register this URL in the AliExpress Open Platform app dashboard:
 
-Import the GitHub repository into Vercel. The repository root is this folder, so no
-"Root Directory" override is needed. Vercel reads `vercel.json`, builds both services, and
-exposes them on one domain.
-
-## Known limitations on Vercel
-
-- **Background imports:** `POST /api/products/import` replies, then processes the job in an
-  async IIFE. A serverless function can freeze after the response, so imports may not
-  finish. Use a queue (QStash, BullMQ/Redis) or make the import synchronous with a larger
-  `maxDuration`.
-- **Request duration:** AliExpress searches can take longer than the default function
-  timeout. Raise `maxDuration` for the backend function if your plan allows it.
-- **In-memory state:** rate limiting and any in-process maps are per function instance,
-  not shared across the deployment.
-
-## Repository hygiene
-
-These are currently tracked in git and should be untracked (the local files stay):
-
-```powershell
-git rm -r --cached backend/node_modules frontend/node_modules frontend/dist backend/.env
-git add .gitignore
-git commit -m "Stop tracking dependencies, build output, and local env"
+```text
+https://<service>.onrender.com/api/auth/aliexpress/callback
 ```
 
-Committing `node_modules` is especially risky for Vercel: the committed Windows binaries
-can conflict with the Linux packages Vercel installs. `backend/.env` also contains local
-development secrets; rotate them for production and remove the file from git history if the
-repository is public.
+It must exactly match `ALIEXPRESS_REDIRECT_URI`. After the OAuth flow, the backend
+redirects the browser back to `${FRONTEND_URL}/settings`.
+
+The AliExpress App Key and App Secret are stored per user in the database via the
+Settings page, not as environment variables.
+
+## 6. Cookies and CORS
+
+The SPA and API are on different origins. In production the backend therefore:
+
+- sets auth cookies with `SameSite=None; Secure`;
+- allows only the origin(s) in `FRONTEND_URL` and sends `Access-Control-Allow-Credentials`;
+- handles `OPTIONS` preflight requests;
+- trusts the first proxy hop (`trust proxy`) for correct client IPs.
+
+Some browsers (notably Safari) block third-party cookies even with
+`SameSite=None`. If login persists fail on such browsers, serve the API through
+the same origin (for example a Vercel rewrite to the Render URL) instead of
+calling Render directly.
+
+## 7. Known limitations
+
+- Render's free instance spins down after inactivity; the first request after
+  idle is slow.
+- AliExpress requests use a 30 s timeout with retries; an import of 100 products
+  can take a few minutes. The Import page polls job status.
+- Duplicate products are detected by AliExpress `productId` and updated in place
+  instead of being inserted twice.
+- Rate limiting values exist in the config but no per-route limiter is wired up.
+
+## 8. Repository hygiene
+
+`.env`, `node_modules`, `dist`, logs, and local SQLite files are ignored by
+`packages/.gitignore`. Never commit real secrets. If secrets were committed in
+the past, rotate `JWT_SECRET`, `ENCRYPTION_KEY`, and the AliExpress app secret.

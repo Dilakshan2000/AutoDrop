@@ -24,14 +24,29 @@ function optionalInt(name: string, fallback: number): number {
   return Number.isNaN(parsed) ? fallback : parsed;
 }
 
+function detectNodeEnv(): string {
+  const explicit = process.env.NODE_ENV?.trim();
+  if (explicit) return explicit;
+  // Render and Vercel set platform markers. Default to production on either so
+  // secure cookies/CORS behave correctly even if NODE_ENV is not set.
+  if (process.env.RENDER || process.env.VERCEL) return "production";
+  return "development";
+}
+
+function trimTrailingSlash(value: string): string {
+  return value.replace(/\/+$/, "");
+}
+
 export const env = {
-  NODE_ENV: optional("NODE_ENV", "development"),
+  NODE_ENV: detectNodeEnv(),
   PORT: optionalInt("PORT", 4000),
   DATABASE_URL: required("DATABASE_URL"),
   JWT_SECRET: required("JWT_SECRET"),
   JWT_EXPIRES_IN: optional("JWT_EXPIRES_IN", "7d"),
   ENCRYPTION_KEY: required("ENCRYPTION_KEY"),
-  FRONTEND_URL: optional("FRONTEND_URL", "http://localhost:5173"),
+  FRONTEND_URL: trimTrailingSlash(
+    optional("FRONTEND_URL", "http://localhost:5173")
+  ),
   // AliExpress Open Platform (Dropshipping)
   ALIEXPRESS_API_BASE: optional("ALIEXPRESS_API_BASE", "https://api-sg.aliexpress.com/sync"),
   ALIEXPRESS_OAUTH_BASE: optional("ALIEXPRESS_OAUTH_BASE", "https://api-sg.aliexpress.com/oauth"),
@@ -48,3 +63,23 @@ export const env = {
   RATE_LIMIT_WINDOW_MS: optionalInt("RATE_LIMIT_WINDOW_MS", 60_000),
   RATE_LIMIT_MAX_REQUESTS: optionalInt("RATE_LIMIT_MAX_REQUESTS", 100),
 };
+
+if (
+  env.NODE_ENV === "production" &&
+  /(^|[/:])localhost([/:]|$)|127\.0\.0\.1/i.test(env.FRONTEND_URL)
+) {
+  console.warn(
+    `[config] FRONTEND_URL is still "${env.FRONTEND_URL}" in production. ` +
+      "Set FRONTEND_URL to the deployed frontend origin or CORS and cookies will fail."
+  );
+}
+
+if (
+  env.NODE_ENV === "production" &&
+  /(^|[/:])localhost([/:]|$)|127\.0\.0\.1/i.test(env.ALIEXPRESS_REDIRECT_URI)
+) {
+  console.warn(
+    `[config] ALIEXPRESS_REDIRECT_URI is still "${env.ALIEXPRESS_REDIRECT_URI}". ` +
+      "Set it to the public backend callback URL or the AliExpress OAuth flow will fail."
+  );
+}

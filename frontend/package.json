@@ -43,8 +43,7 @@
     "react-router-dom": "^7.18.7",
     "recharts": "^2.12.7",
     "tailwind-merge": "^2.5.2",
-    "tailwindcss-animate": "^1.0.7",
-    "zod": "^3.23.8"
+    "tailwindcss-animate": "^1.0.7"
   },
   "devDependencies": {
     "@rollup/wasm-node": "^4.70.1",

@@ -2,7 +2,13 @@
 
 import axios from "axios";
 
-const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
+// VITE_API_URL is the deployed backend origin (e.g. https://<service>.onrender.com/api).
+// VITE_API_BASE is kept for backwards compatibility; "/api" is the local/dev proxy default.
+const API_BASE = (
+  import.meta.env.VITE_API_URL ??
+  import.meta.env.VITE_API_BASE ??
+  "/api"
+).replace(/\/+$/, "");
 
 export const api = axios.create({
   baseURL: API_BASE,
