@@ -31,15 +31,20 @@ export function useMe(options?: UseQueryOptions<{ user: User }>) {
       const { data } = await api.get<{ user: User }>("/auth/me");
       return data;
     },
+    retry: false,
     ...options,
   });
 }
 
 export function useRegister() {
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: async (input: RegisterInput) => {
       const { data } = await api.post("/auth/register", input);
       return data;
+    },
+    onSuccess: (data) => {
+      qc.setQueryData(["me"], data);
     },
   });
 }

@@ -176,10 +176,7 @@ function RegisterPage() {
     register(
       { email, password, name },
       {
-        onSuccess: (data) => {
-          // Registration returns the user, set it optimistically and go to dashboard
-          const qc = useQueryClient();
-          qc.setQueryData(["me"], data);
+        onSuccess: () => {
           toast({ title: "Account created", description: "Welcome!" });
           navigate("/dashboard", { replace: true });
         },
