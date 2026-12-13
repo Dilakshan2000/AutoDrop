@@ -6,6 +6,7 @@ import {
   generateRefreshToken,
   revokeSession,
   verifyAccessToken,
+  getTokenFromRequest,
 } from "../services/auth";
 import { prisma } from "../lib/prisma";
 import { encrypt, decrypt } from "../lib/encryption";
@@ -57,7 +58,12 @@ export async function register(req: Request, res: Response) {
     data: { id: crypto.randomUUID(), email, password: passwordHash, name },
     select: { id: true, email: true, name: true, role: true },
   });
-  await createSystemLog({ userId: user.id, level: LogLevel.INFO, message: "User registered", source: "auth" });
+  await createSystemLog({
+    userId: user.id,
+    level: LogLevel.INFO,
+    message: "User registered",
+    source: "auth",
+  });
   return res.status(201).json({ user });
 }
 
@@ -79,20 +85,36 @@ export async function login(req: Request, res: Response) {
   const refreshToken = generateRefreshToken(user.id);
   const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   await prisma.refreshToken.create({
-    data: { id: crypto.randomUUID(), userId: user.id, token: refreshToken, expiresAt: refreshExpiresAt },
+    data: {
+      id: crypto.randomUUID(),
+      userId: user.id,
+      token: refreshToken,
+      expiresAt: refreshExpiresAt,
+    },
   });
 
   res.cookie(AUTH_COOKIE, token, sessionCookieOptions(7 * 24 * 60 * 60 * 1000));
-  res.cookie(REFRESH_COOKIE, refreshToken, sessionCookieOptions(30 * 24 * 60 * 60 * 1000));
+  res.cookie(
+    REFRESH_COOKIE,
+    refreshToken,
+    sessionCookieOptions(30 * 24 * 60 * 60 * 1000),
+  );
 
-  await createSystemLog({ userId: user.id, level: LogLevel.INFO, message: "User logged in", source: "auth" });
+  await createSystemLog({
+    userId: user.id,
+    level: LogLevel.INFO,
+    message: "User logged in",
+    source: "auth",
+  });
   return res.json({
     user: { id: user.id, email: user.email, name: user.name, role: user.role },
+    // Fallback for browsers that block cross-site cookies (sent as a Bearer header).
+    token,
   });
 }
 
 export async function logout(req: Request, res: Response) {
-  const token = req.cookies?.[AUTH_COOKIE];
+  const token = getTokenFromRequest(req);
   if (token) await revokeSession(token);
   res.clearCookie(AUTH_COOKIE, clearCookieOptions);
   res.clearCookie(REFRESH_COOKIE, clearCookieOptions);
@@ -100,7 +122,7 @@ export async function logout(req: Request, res: Response) {
 }
 
 export async function me(req: Request, res: Response) {
-  const token = req.cookies?.[AUTH_COOKIE];
+  const token = getTokenFromRequest(req);
   const { getUserFromSession } = await import("../services/auth");
   const user = token ? await getUserFromSession(token) : null;
   if (!user) return res.status(401).json({ error: "Not authenticated" });
@@ -110,7 +132,9 @@ export async function me(req: Request, res: Response) {
 export async function refresh(req: Request, res: Response) {
   const refreshToken = req.cookies?.[REFRESH_COOKIE];
   if (!refreshToken) return res.status(401).json({ error: "No refresh token" });
-  const rt = await prisma.refreshToken.findUnique({ where: { token: refreshToken } });
+  const rt = await prisma.refreshToken.findUnique({
+    where: { token: refreshToken },
+  });
   if (!rt || rt.revokedAt || rt.expiresAt < new Date()) {
     return res.status(401).json({ error: "Refresh token invalid" });
   }
@@ -119,7 +143,7 @@ export async function refresh(req: Request, res: Response) {
   try {
     decoded = (await import("jsonwebtoken")).default.verify(
       refreshToken,
-      env.JWT_SECRET
+      env.JWT_SECRET,
     ) as { sub?: string; type?: string };
   } catch {
     return res.status(401).json({ error: "Refresh token invalid" });
@@ -128,15 +152,31 @@ export async function refresh(req: Request, res: Response) {
     return res.status(401).json({ error: "Refresh token invalid" });
   }
 
-  await prisma.refreshToken.update({ where: { token: refreshToken }, data: { revokedAt: new Date() } });
-  const { session, token } = await createSession({ userId: rt.userId, ipAddress: req.ip, userAgent: req.get("user-agent") });
+  await prisma.refreshToken.update({
+    where: { token: refreshToken },
+    data: { revokedAt: new Date() },
+  });
+  const { session, token } = await createSession({
+    userId: rt.userId,
+    ipAddress: req.ip,
+    userAgent: req.get("user-agent"),
+  });
   const newRefresh = generateRefreshToken(rt.userId);
   await prisma.refreshToken.create({
-    data: { id: crypto.randomUUID(), userId: rt.userId, token: newRefresh, expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) },
+    data: {
+      id: crypto.randomUUID(),
+      userId: rt.userId,
+      token: newRefresh,
+      expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    },
   });
 
   res.cookie(AUTH_COOKIE, token, sessionCookieOptions(7 * 24 * 60 * 60 * 1000));
-  res.cookie(REFRESH_COOKIE, newRefresh, sessionCookieOptions(30 * 24 * 60 * 60 * 1000));
+  res.cookie(
+    REFRESH_COOKIE,
+    newRefresh,
+    sessionCookieOptions(30 * 24 * 60 * 60 * 1000),
+  );
   return res.json({ ok: true });
 }
 
@@ -148,16 +188,22 @@ export async function aliExpressAuthorizeUrl(req: Request, res: Response) {
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
 
   const config = await prisma.apiConfig.findFirst({ where: { userId } });
-  const appKey = ((req.body as { appKey?: string })?.appKey || config?.appKey || "").trim();
+  const appKey = (
+    (req.body as { appKey?: string })?.appKey ||
+    config?.appKey ||
+    ""
+  ).trim();
   if (!appKey) {
     return res
       .status(400)
-      .json({ error: "Save your App Key (and App Secret) before authorizing." });
+      .json({
+        error: "Save your App Key (and App Secret) before authorizing.",
+      });
   }
 
   const redirectUri = env.ALIEXPRESS_REDIRECT_URI;
   const state = Buffer.from(
-    JSON.stringify({ userId, appKey, ts: Date.now() })
+    JSON.stringify({ userId, appKey, ts: Date.now() }),
   ).toString("base64url");
   const url =
     `${env.ALIEXPRESS_OAUTH_BASE}/authorize?response_type=code` +
@@ -170,24 +216,31 @@ export async function aliExpressAuthorizeUrl(req: Request, res: Response) {
 
 export async function aliExpressCallback(req: Request, res: Response) {
   const { code, state } = req.query as { code?: string; state?: string };
-  const back = (params: string) => res.redirect(`${env.FRONTEND_URL}/settings?${params}`);
-  const fail = (msg: string) => back(`connect_error=${encodeURIComponent(msg)}`);
+  const back = (params: string) =>
+    res.redirect(`${env.FRONTEND_URL}/settings?${params}`);
+  const fail = (msg: string) =>
+    back(`connect_error=${encodeURIComponent(msg)}`);
 
   if (!code) return fail("Missing authorization code");
 
   let decoded: { userId?: string; appKey?: string } = {};
   try {
-    decoded = JSON.parse(Buffer.from(String(state ?? ""), "base64url").toString());
+    decoded = JSON.parse(
+      Buffer.from(String(state ?? ""), "base64url").toString(),
+    );
   } catch {
     // ignore - fall back to session cookie below
   }
 
   const userId = decoded.userId || (req as any).user?.id;
-  if (!userId) return fail("Invalid or expired authorization state. Please try again.");
+  if (!userId)
+    return fail("Invalid or expired authorization state. Please try again.");
 
   const config = await prisma.apiConfig.findFirst({ where: { userId } });
   if (!config || !config.appSecret) {
-    return fail("Save your App Key and App Secret first, then authorize again.");
+    return fail(
+      "Save your App Key and App Secret first, then authorize again.",
+    );
   }
 
   try {
@@ -197,32 +250,35 @@ export async function aliExpressCallback(req: Request, res: Response) {
       appSecret,
       accessToken: null,
     });
-    const tokens = await client.exchangeCodeForToken(code, env.ALIEXPRESS_REDIRECT_URI);
+    const tokens = await client.exchangeCodeForToken(
+      code,
+      env.ALIEXPRESS_REDIRECT_URI,
+    );
 
     if (!tokens?.access_token) {
       return fail("AliExpress did not return an access token.");
     }
 
     const expiresIn = Number(tokens.expires_in ?? tokens.expire_in ?? 0);
-    const tokenExpiresAt = tokens.expire_time
-      ? new Date(tokens.expire_time)
-      : expiresIn > 0
-        ? new Date(Date.now() + expiresIn * 1000)
-        : null;
+    const tokenExpiresAt =
+      tokens.expire_time ? new Date(tokens.expire_time)
+      : expiresIn > 0 ? new Date(Date.now() + expiresIn * 1000)
+      : null;
     const refreshExpiresIn = Number(tokens.refresh_expires_in ?? 0);
 
     await prisma.apiConfig.update({
       where: { id: config.id },
       data: {
         accessToken: encrypt(tokens.access_token),
-        refreshToken: tokens.refresh_token
-          ? encrypt(tokens.refresh_token)
+        refreshToken:
+          tokens.refresh_token ?
+            encrypt(tokens.refresh_token)
           : config.refreshToken,
         tokenExpiresAt,
         refreshExpiresAt:
-          refreshExpiresIn > 0
-            ? new Date(Date.now() + refreshExpiresIn * 1000)
-            : config.refreshExpiresAt,
+          refreshExpiresIn > 0 ?
+            new Date(Date.now() + refreshExpiresIn * 1000)
+          : config.refreshExpiresAt,
         isAuthorized: true,
         apiStatus: "AUTHORIZED",
         lastSuccessfulRequest: new Date(),
@@ -264,7 +320,9 @@ export async function saveApiConfig(req: Request, res: Response) {
     refreshToken?: string;
   };
   if (!appKey || !appSecret) {
-    return res.status(400).json({ error: "App Key and App Secret are required" });
+    return res
+      .status(400)
+      .json({ error: "App Key and App Secret are required" });
   }
 
   let config = await prisma.apiConfig.findFirst({ where: { userId } });
@@ -273,16 +331,24 @@ export async function saveApiConfig(req: Request, res: Response) {
     appSecret: encrypt(appSecret),
     accessToken: accessToken ? encrypt(accessToken) : undefined,
     refreshToken: refreshToken ? encrypt(refreshToken) : undefined,
-    isAuthorized: accessToken ? true : config?.isAuthorized ?? false,
-    apiStatus: accessToken ? "AUTHORIZED" : config?.apiStatus ?? "CONFIGURED",
+    isAuthorized: accessToken ? true : (config?.isAuthorized ?? false),
+    apiStatus: accessToken ? "AUTHORIZED" : (config?.apiStatus ?? "CONFIGURED"),
     updatedAt: new Date(),
   };
   if (config) {
     config = await prisma.apiConfig.update({ where: { id: config.id }, data });
   } else {
-    config = await prisma.apiConfig.create({ data: { id: crypto.randomUUID(), userId, ...data } });
+    config = await prisma.apiConfig.create({
+      data: { id: crypto.randomUUID(), userId, ...data },
+    });
   }
-  await createSystemLog({ userId, apiConfigId: config.id, level: LogLevel.INFO, message: "API config saved", source: "settings" });
+  await createSystemLog({
+    userId,
+    apiConfigId: config.id,
+    level: LogLevel.INFO,
+    message: "API config saved",
+    source: "settings",
+  });
   return res.json({
     id: config.id,
     appKey: config.appKey,
@@ -324,23 +390,50 @@ export async function testApiConnection(req: Request, res: Response) {
   const { AliExpressClient } = await import("../services/aliexpress-client");
   const client = new AliExpressClient({
     appKey: config.appKey,
-    appSecret: config.appSecret ? (await import("../lib/encryption")).decrypt(config.appSecret) : "",
-    accessToken: config.accessToken ? (await import("../lib/encryption")).decrypt(config.accessToken) : null,
+    appSecret:
+      config.appSecret ?
+        (await import("../lib/encryption")).decrypt(config.appSecret)
+      : "",
+    accessToken:
+      config.accessToken ?
+        (await import("../lib/encryption")).decrypt(config.accessToken)
+      : null,
   });
   try {
-    await client.searchProducts(config.id, { keyword: "test", pageSize: 1, pageIndex: 1 });
+    await client.searchProducts(config.id, {
+      keyword: "test",
+      pageSize: 1,
+      pageIndex: 1,
+    });
     await prisma.apiConfig.update({
       where: { id: config.id },
-      data: { apiStatus: "AUTHORIZED", isAuthorized: true, lastSuccessfulRequest: new Date(), updatedAt: new Date() },
+      data: {
+        apiStatus: "AUTHORIZED",
+        isAuthorized: true,
+        lastSuccessfulRequest: new Date(),
+        updatedAt: new Date(),
+      },
     });
-    await createSystemLog({ userId, apiConfigId: config.id, level: LogLevel.INFO, message: "API connection test succeeded", source: "settings" });
+    await createSystemLog({
+      userId,
+      apiConfigId: config.id,
+      level: LogLevel.INFO,
+      message: "API connection test succeeded",
+      source: "settings",
+    });
     return res.json({ ok: true, message: "API connection successful" });
   } catch (err: any) {
     await prisma.apiConfig.update({
       where: { id: config.id },
       data: { apiStatus: "ERROR", updatedAt: new Date() },
     });
-    await createSystemLog({ userId, apiConfigId: config.id, level: LogLevel.ERROR, message: `API connection test failed: ${err.message}`, source: "settings" });
+    await createSystemLog({
+      userId,
+      apiConfigId: config.id,
+      level: LogLevel.ERROR,
+      message: `API connection test failed: ${err.message}`,
+      source: "settings",
+    });
     return res.status(400).json({ ok: false, error: err.message });
   }
 }

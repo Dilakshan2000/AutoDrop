@@ -62,6 +62,7 @@ export function useLogout() {
   return useMutation({
     mutationFn: async () => {
       const { data } = await api.post("/auth/logout");
+      localStorage.removeItem("ali_ds_token");
       return data;
     },
   });
@@ -85,7 +86,10 @@ export type AliExpressAuthorizeOutput = { authorizeUrl: string; state: string };
 export function useAliExpressAuthorizeUrl() {
   return useMutation({
     mutationFn: async (input: AliExpressAuthorizeInput) => {
-      const { data } = await api.post<AliExpressAuthorizeOutput>("/auth/aliexpress/url", input);
+      const { data } = await api.post<AliExpressAuthorizeOutput>(
+        "/auth/aliexpress/url",
+        input,
+      );
       return data;
     },
   });
@@ -127,7 +131,11 @@ export function useSaveApiConfig() {
 export function useTestApiConnection() {
   return useMutation({
     mutationFn: async () => {
-      const { data } = await api.post<{ ok: boolean; message?: string; error?: string }>("/settings/api/test");
+      const { data } = await api.post<{
+        ok: boolean;
+        message?: string;
+        error?: string;
+      }>("/settings/api/test");
       return data;
     },
   });
@@ -136,11 +144,17 @@ export function useTestApiConnection() {
 // ------------------------------------------------------------
 // Products - Search
 // ------------------------------------------------------------
-export function useProductSearch(filters: ProductSearchFilters, enabled = true) {
+export function useProductSearch(
+  filters: ProductSearchFilters,
+  enabled = true,
+) {
   return useQuery({
     queryKey: ["products", "search", filters],
     queryFn: async () => {
-      const { data } = await api.post<PaginatedSearchResult>("/products/search", filters);
+      const { data } = await api.post<PaginatedSearchResult>(
+        "/products/search",
+        filters,
+      );
       return data;
     },
     enabled: enabled && Boolean(filters.keyword),
@@ -172,7 +186,10 @@ export function useImportProducts() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (input: ImportProductsInput) => {
-      const { data } = await api.post<ImportProductsOutput>("/products/import", input);
+      const { data } = await api.post<ImportProductsOutput>(
+        "/products/import",
+        input,
+      );
       return data;
     },
     onSuccess: () => {
@@ -189,7 +206,10 @@ export function useImportJobs(limit = 20, offset = 0) {
   return useQuery({
     queryKey: ["products", "import-jobs", limit, offset],
     queryFn: async () => {
-      const { data } = await api.get<{ jobs: ImportJobSummary[]; total: number }>("/products/jobs", {
+      const { data } = await api.get<{
+        jobs: ImportJobSummary[];
+        total: number;
+      }>("/products/jobs", {
         params: { limit, offset },
       });
       return data;
@@ -201,7 +221,9 @@ export function useImportJob(id: string, enabled = true) {
   return useQuery({
     queryKey: ["products", "import-job", id],
     queryFn: async () => {
-      const { data } = await api.get<ImportJobSummary & { products: AliExpressProduct[] }>(`/products/jobs/${id}`);
+      const { data } = await api.get<
+        ImportJobSummary & { products: AliExpressProduct[] }
+      >(`/products/jobs/${id}`);
       return data;
     },
     enabled: enabled && Boolean(id),
@@ -212,7 +234,9 @@ export function useCancelImportJob() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (id: string) => {
-      const { data } = await api.post<{ ok: boolean }>(`/products/jobs/${id}/cancel`);
+      const { data } = await api.post<{ ok: boolean }>(
+        `/products/jobs/${id}/cancel`,
+      );
       return data;
     },
     onSuccess: (_, id) => {
@@ -247,7 +271,9 @@ export function useProducts(params: GetProductsParams = {}) {
   return useQuery({
     queryKey: ["products", params],
     queryFn: async () => {
-      const { data } = await api.get<GetProductsResponse>("/products", { params });
+      const { data } = await api.get<GetProductsResponse>("/products", {
+        params,
+      });
       return data;
     },
   });
@@ -281,7 +307,9 @@ export function useDeleteProducts() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      const { data } = await api.delete<{ deleted: number }>("/products", { data: { ids } } as any);
+      const { data } = await api.delete<{ deleted: number }>("/products", {
+        data: { ids },
+      } as any);
       return data.deleted;
     },
     onSuccess: () => {
@@ -308,7 +336,10 @@ export type ExportPreviewResponse = {
 export function usePreviewExport() {
   return useMutation({
     mutationFn: async (input: ExportInput) => {
-      const { data } = await api.post<ExportPreviewResponse>("/export/preview", input);
+      const { data } = await api.post<ExportPreviewResponse>(
+        "/export/preview",
+        input,
+      );
       return data;
     },
   });
@@ -333,9 +364,12 @@ export function useExportLogs(limit = 50, offset = 0) {
   return useQuery({
     queryKey: ["export", "logs", limit, offset],
     queryFn: async () => {
-      const { data } = await api.get<{ logs: ExportLog[]; total: number }>("/export/logs", {
-        params: { limit, offset },
-      });
+      const { data } = await api.get<{ logs: ExportLog[]; total: number }>(
+        "/export/logs",
+        {
+          params: { limit, offset },
+        },
+      );
       return data;
     },
   });
@@ -381,7 +415,10 @@ export function useSystemLogs(params: GetSystemLogsParams = {}) {
   return useQuery({
     queryKey: ["logs", params],
     queryFn: async () => {
-      const { data } = await api.get<{ logs: SystemLog[]; total: number }>("/logs", { params });
+      const { data } = await api.get<{ logs: SystemLog[]; total: number }>(
+        "/logs",
+        { params },
+      );
       return data;
     },
   });

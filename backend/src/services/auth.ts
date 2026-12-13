@@ -7,13 +7,26 @@ import { createSystemLog } from "./logging";
 export const AUTH_COOKIE = "ali_ds_session";
 export const REFRESH_COOKIE = "ali_ds_refresh";
 
+export function getTokenFromRequest(req: {
+  cookies?: Record<string, string>;
+  headers: Record<string, any>;
+}): string | null {
+  const cookieToken = req.cookies?.[AUTH_COOKIE];
+  if (cookieToken) return cookieToken;
+  const header = req.headers?.authorization;
+  if (typeof header === "string" && header.startsWith("Bearer ")) {
+    return header.slice(7).trim() || null;
+  }
+  return null;
+}
+
 export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, 12);
 }
 
 export async function comparePassword(
   plain: string,
-  hash: string
+  hash: string,
 ): Promise<boolean> {
   return bcrypt.compare(plain, hash);
 }
@@ -24,7 +37,7 @@ export function generateAccessToken(userId: string): string {
     // (Session.token is UNIQUE).
     { sub: userId, type: "access", jti: crypto.randomUUID() },
     env.JWT_SECRET,
-    { expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions["expiresIn"] }
+    { expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions["expiresIn"] },
   );
 }
 
@@ -32,13 +45,16 @@ export function generateRefreshToken(userId: string): string {
   return jwt.sign(
     { sub: userId, type: "refresh", jti: crypto.randomUUID() },
     env.JWT_SECRET,
-    { expiresIn: "30d" }
+    { expiresIn: "30d" },
   );
 }
 
 export async function verifyAccessToken(token: string): Promise<string | null> {
   try {
-    const payload = jwt.verify(token, env.JWT_SECRET) as { sub?: string; type?: string };
+    const payload = jwt.verify(token, env.JWT_SECRET) as {
+      sub?: string;
+      type?: string;
+    };
     if (payload.type !== "access") return null;
     return payload.sub ?? null;
   } catch {
@@ -66,7 +82,14 @@ export async function createSession({
   const token = generateAccessToken(userId);
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
   const session = await prisma.session.create({
-    data: { id: crypto.randomUUID(), userId, token, expiresAt, ipAddress, userAgent },
+    data: {
+      id: crypto.randomUUID(),
+      userId,
+      token,
+      expiresAt,
+      ipAddress,
+      userAgent,
+    },
   });
   await createSystemLog({
     userId,

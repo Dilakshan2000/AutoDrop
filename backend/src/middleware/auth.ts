@@ -1,10 +1,14 @@
 import { Request, Response, NextFunction } from "express";
-import { verifyAccessToken } from "../services/auth";
+import { verifyAccessToken, getTokenFromRequest } from "../services/auth";
 import { prisma } from "../lib/prisma";
 
-export async function requireAuth(req: Request, res: Response, next: NextFunction) {
+export async function requireAuth(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
   try {
-    const token = req.cookies?.ali_ds_session;
+    const token = getTokenFromRequest(req);
     if (!token) {
       return res.status(401).json({ error: "Authentication required" });
     }
@@ -20,7 +24,11 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
         user: { select: { id: true, email: true, name: true, role: true } },
       },
     });
-    if (!session || session.userId !== userId || session.expiresAt < new Date()) {
+    if (
+      !session ||
+      session.userId !== userId ||
+      session.expiresAt < new Date()
+    ) {
       return res.status(401).json({ error: "Session expired or revoked" });
     }
     (req as any).user = session.user;
