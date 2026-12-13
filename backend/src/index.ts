@@ -23,10 +23,13 @@ const allowedOrigins = env.FRONTEND_URL.split(",")
   .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
-// Vercel preview deployment pattern: https://auto-drop-mql6-<deployment-id>-dilakshan2000s-projects.vercel.app
-// deployment-id is alphanumeric (typically 12+ chars), team slug is fixed.
-const vercelPreviewPattern =
-  /^https:\/\/auto-drop-mql6-[a-z0-9]+-dilakshan2000s-projects\.vercel\.app$/i;
+// Vercel deployment patterns for this project/team:
+// - Production: https://auto-drop-mql6.vercel.app (handled by FRONTEND_URL)
+// - Git deployments: https://auto-drop-mql6-git-<branch>-dilakshan2000s-projects.vercel.app
+// - Preview deployments: https://auto-drop-mql6-<deployment-id>-dilakshan2000s-projects.vercel.app
+// Both patterns are anchored to the exact project name and team slug.
+const vercelDeploymentPattern =
+  /^https:\/\/auto-drop-mql6-(?:git-[a-z0-9-]+|[a-z0-9]+)-dilakshan2000s-projects\.vercel\.app$/i;
 
 function isAllowedOrigin(origin?: string): boolean {
   // Same-origin and server-to-server requests have no Origin header.
@@ -34,8 +37,8 @@ function isAllowedOrigin(origin?: string): boolean {
   const normalized = origin.replace(/\/+$/, "");
   // Allow exact matches from FRONTEND_URL.
   if (allowedOrigins.includes(normalized)) return true;
-  // Allow Vercel preview deployments for this project/team.
-  if (vercelPreviewPattern.test(normalized)) return true;
+  // Allow Vercel deployments (Git branch + preview) for this project/team.
+  if (vercelDeploymentPattern.test(normalized)) return true;
   return false;
 }
 
