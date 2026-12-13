@@ -67,10 +67,15 @@ function RequireAuth() {
 }
 
 function useLogin() {
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: async (input: { email: string; password: string }) => {
       const { data } = await api.post("/auth/login", input);
       return data;
+    },
+    onSuccess: (data) => {
+      // Optimistically set the user data so RequireAuth has it immediately
+      qc.setQueryData(["me"], data);
     },
   });
 }
@@ -88,7 +93,12 @@ function LoginPage() {
   const { mutate: login, isPending } = useLogin();
   const { toast } = useToast();
   const navigate = useNavigate();
-  const qc = useQueryClient();
+  const { data: me, isLoading } = useMe();
+
+  // Redirect authenticated users away from login page
+  if (!isLoading && me?.user) {
+    return <Navigate to="/dashboard" replace />;
+  }
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -99,9 +109,8 @@ function LoginPage() {
     login(
       { email, password },
       {
-        onSuccess: async () => {
+        onSuccess: () => {
           toast({ title: "Logged in", description: "Welcome back." });
-          await qc.invalidateQueries({ queryKey: ["me"] });
           navigate("/dashboard", { replace: true });
         },
         onError: (err) => {
@@ -150,6 +159,12 @@ function RegisterPage() {
   const { mutate: register, isPending } = useRegister();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const { data: me, isLoading } = useMe();
+
+  // Redirect authenticated users away from register page
+  if (!isLoading && me?.user) {
+    return <Navigate to="/dashboard" replace />;
+  }
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -161,9 +176,12 @@ function RegisterPage() {
     register(
       { email, password, name },
       {
-        onSuccess: () => {
-          toast({ title: "Account created", description: "You can now sign in." });
-          navigate("/login", { replace: true });
+        onSuccess: (data) => {
+          // Registration returns the user, set it optimistically and go to dashboard
+          const qc = useQueryClient();
+          qc.setQueryData(["me"], data);
+          toast({ title: "Account created", description: "Welcome!" });
+          navigate("/dashboard", { replace: true });
         },
         onError: (err) => {
           toast({ title: "Registration failed", description: extractErrorMessage(err), variant: "destructive" });
