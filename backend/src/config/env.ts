@@ -45,18 +45,37 @@ export const env = {
   JWT_EXPIRES_IN: optional("JWT_EXPIRES_IN", "7d"),
   ENCRYPTION_KEY: required("ENCRYPTION_KEY"),
   FRONTEND_URL: trimTrailingSlash(
-    optional("FRONTEND_URL", "http://localhost:5173")
+    optional("FRONTEND_URL", "http://localhost:5173"),
   ),
   // AliExpress Open Platform (Dropshipping)
-  ALIEXPRESS_API_BASE: optional("ALIEXPRESS_API_BASE", "https://api-sg.aliexpress.com/sync"),
-  ALIEXPRESS_OAUTH_BASE: optional("ALIEXPRESS_OAUTH_BASE", "https://api-sg.aliexpress.com/oauth"),
-  ALIEXPRESS_REDIRECT_URI: optional("ALIEXPRESS_REDIRECT_URI", "http://localhost:4000/api/auth/aliexpress/callback"),
+  ALIEXPRESS_API_BASE: optional(
+    "ALIEXPRESS_API_BASE",
+    "https://api-sg.aliexpress.com/sync",
+  ),
+  ALIEXPRESS_OAUTH_BASE: optional(
+    "ALIEXPRESS_OAUTH_BASE",
+    "https://api-sg.aliexpress.com/oauth",
+  ),
+  // Must match the "Callback URL" saved in the AliExpress app console exactly.
+  // On Render, fall back to the service's public URL (RENDER_EXTERNAL_URL) so a
+  // missing variable never produces a localhost redirect in production.
+  ALIEXPRESS_REDIRECT_URI:
+    process.env.ALIEXPRESS_REDIRECT_URI?.trim() ||
+    (process.env.RENDER_EXTERNAL_URL ?
+      `${trimTrailingSlash(process.env.RENDER_EXTERNAL_URL)}/api/auth/aliexpress/callback`
+    : "http://localhost:4000/api/auth/aliexpress/callback"),
   // Defaults for dropshipping research
   ALIEXPRESS_DEFAULT_COUNTRY: optional("ALIEXPRESS_DEFAULT_COUNTRY", "US"),
   ALIEXPRESS_DEFAULT_CURRENCY: optional("ALIEXPRESS_DEFAULT_CURRENCY", "USD"),
   ALIEXPRESS_DEFAULT_LOCALE: optional("ALIEXPRESS_DEFAULT_LOCALE", "en_US"),
-  ALIEXPRESS_DEFAULT_SHIPPING_TYPE: optional("ALIEXPRESS_DEFAULT_SHIPPING_TYPE", "free"),
-  ALIEXPRESS_DEFAULT_MIN_RATING: optional("ALIEXPRESS_DEFAULT_MIN_RATING", "4.5"),
+  ALIEXPRESS_DEFAULT_SHIPPING_TYPE: optional(
+    "ALIEXPRESS_DEFAULT_SHIPPING_TYPE",
+    "free",
+  ),
+  ALIEXPRESS_DEFAULT_MIN_RATING: optional(
+    "ALIEXPRESS_DEFAULT_MIN_RATING",
+    "4.5",
+  ),
   ALIEXPRESS_DEFAULT_PAGE_SIZE: optionalInt("ALIEXPRESS_DEFAULT_PAGE_SIZE", 50),
   ALIEXPRESS_MAX_IMPORT_COUNT: optionalInt("ALIEXPRESS_MAX_IMPORT_COUNT", 100),
   // Rate limiting
@@ -70,7 +89,7 @@ if (
 ) {
   console.warn(
     `[config] FRONTEND_URL is still "${env.FRONTEND_URL}" in production. ` +
-      "Set FRONTEND_URL to the deployed frontend origin or CORS and cookies will fail."
+      "Set FRONTEND_URL to the deployed frontend origin or CORS and cookies will fail.",
   );
 }
 
@@ -80,6 +99,6 @@ if (
 ) {
   console.warn(
     `[config] ALIEXPRESS_REDIRECT_URI is still "${env.ALIEXPRESS_REDIRECT_URI}". ` +
-      "Set it to the public backend callback URL or the AliExpress OAuth flow will fail."
+      "Set it to the public backend callback URL or the AliExpress OAuth flow will fail.",
   );
 }
