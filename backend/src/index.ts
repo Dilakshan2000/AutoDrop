@@ -23,10 +23,20 @@ const allowedOrigins = env.FRONTEND_URL.split(",")
   .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
+// Vercel preview deployment pattern: https://auto-drop-mql6-<deployment-id>-dilakshan2000s-projects.vercel.app
+// deployment-id is alphanumeric (typically 12+ chars), team slug is fixed.
+const vercelPreviewPattern =
+  /^https:\/\/auto-drop-mql6-[a-z0-9]+-dilakshan2000s-projects\.vercel\.app$/i;
+
 function isAllowedOrigin(origin?: string): boolean {
   // Same-origin and server-to-server requests have no Origin header.
   if (!origin) return true;
-  return allowedOrigins.includes(origin.replace(/\/+$/, ""));
+  const normalized = origin.replace(/\/+$/, "");
+  // Allow exact matches from FRONTEND_URL.
+  if (allowedOrigins.includes(normalized)) return true;
+  // Allow Vercel preview deployments for this project/team.
+  if (vercelPreviewPattern.test(normalized)) return true;
+  return false;
 }
 
 // Reject disallowed browser origins before they reach a route. CORS alone
