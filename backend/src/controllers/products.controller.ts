@@ -1,9 +1,15 @@
 import { Request, Response } from "express";
+import crypto from "crypto";
 import { ProductService } from "../services/product.service";
 import { createSystemLog } from "../services/logging";
 import { prisma } from "../lib/prisma";
 import { LogLevel } from "../types";
-import { CSV_COLUMNS, productsToCsv, generateFilename, createExportLog } from "../services/csv.service";
+import {
+  CSV_COLUMNS,
+  productsToCsv,
+  generateFilename,
+  createExportLog,
+} from "../services/csv.service";
 
 const productService = new ProductService();
 
@@ -12,7 +18,8 @@ export async function searchProducts(req: Request, res: Response) {
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
 
   const config = await prisma.apiConfig.findFirst({ where: { userId } });
-  if (!config) return res.status(400).json({ error: "No API configuration found" });
+  if (!config)
+    return res.status(400).json({ error: "No API configuration found" });
 
   const {
     keyword,
@@ -46,7 +53,11 @@ export async function searchProducts(req: Request, res: Response) {
   if (sort) filters.sort = sort;
 
   try {
-    const result = await productService.searchProducts(config.id, userId, filters);
+    const result = await productService.searchProducts(
+      config.id,
+      userId,
+      filters,
+    );
     return res.json(result);
   } catch (err: any) {
     await createSystemLog({
@@ -66,7 +77,8 @@ export async function importProducts(req: Request, res: Response) {
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
 
   const config = await prisma.apiConfig.findFirst({ where: { userId } });
-  if (!config) return res.status(400).json({ error: "No API configuration found" });
+  if (!config)
+    return res.status(400).json({ error: "No API configuration found" });
 
   const {
     keyword,
@@ -94,7 +106,7 @@ export async function importProducts(req: Request, res: Response) {
   if (destinationCountry) filters.destinationCountry = destinationCountry;
   if (currency) filters.currency = currency;
 
-  const count = Math.min(Number(requestedCount), 100);
+  const count = Math.min(Math.max(Number(requestedCount) || 20, 1), 100);
 
   // Create import job
   const job = await prisma.importJob.create({
@@ -106,7 +118,8 @@ export async function importProducts(req: Request, res: Response) {
       categoryId: filters.categoryId,
       categoryName: filters.categoryName,
       requestedCount: count,
-      filters,
+      // ImportJob.filters is a String column; Prisma rejects a raw object (500).
+      filters: JSON.stringify(filters),
       status: "PENDING",
     },
   });
@@ -119,7 +132,10 @@ export async function importProducts(req: Request, res: Response) {
   (async () => {
     const cancelSignal = { cancelled: false };
     try {
-      await prisma.importJob.update({ where: { id: job.id }, data: { status: "RUNNING", startedAt: new Date() } });
+      await prisma.importJob.update({
+        where: { id: job.id },
+        data: { status: "RUNNING", startedAt: new Date() },
+      });
 
       const result = await productService.importProducts({
         jobId: job.id,
@@ -207,7 +223,10 @@ export async function cancelImportJob(req: Request, res: Response) {
   if (job.status !== "PENDING" && job.status !== "RUNNING") {
     return res.status(400).json({ error: "Job cannot be cancelled" });
   }
-  await prisma.importJob.update({ where: { id }, data: { status: "CANCELLED", completedAt: new Date() } });
+  await prisma.importJob.update({
+    where: { id },
+    data: { status: "CANCELLED", completedAt: new Date() },
+  });
   return res.json({ ok: true });
 }
 
@@ -244,14 +263,21 @@ export async function getProducts(req: Request, res: Response) {
     }),
     prisma.product.count({ where }),
   ]);
-  return res.json({ products, total, page: Number(page), pageSize: Number(pageSize) });
+  return res.json({
+    products,
+    total,
+    page: Number(page),
+    pageSize: Number(pageSize),
+  });
 }
 
 export async function getProduct(req: Request, res: Response) {
   const userId = (req as any).user?.id;
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
   const { id } = req.params;
-  const product = await prisma.product.findFirst({ where: { id, importedById: userId } });
+  const product = await prisma.product.findFirst({
+    where: { id, importedById: userId },
+  });
   if (!product) return res.status(404).json({ error: "Product not found" });
   return res.json(product);
 }
@@ -268,7 +294,8 @@ export async function deleteProducts(req: Request, res: Response) {
   const userId = (req as any).user?.id;
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
   const { ids } = req.body as { ids: string[] };
-  if (!ids || !ids.length) return res.status(400).json({ error: "No product IDs provided" });
+  if (!ids || !ids.length)
+    return res.status(400).json({ error: "No product IDs provided" });
   const result = await prisma.product.deleteMany({
     where: { id: { in: ids }, importedById: userId },
   });
@@ -294,10 +321,12 @@ export async function exportProducts(req: Request, res: Response) {
     orderBy: { importedAt: "desc" },
   });
 
-  if (!products.length) return res.status(404).json({ error: "No products to export" });
+  if (!products.length)
+    return res.status(404).json({ error: "No products to export" });
 
-  const selectedColumns = (columns && columns.length)
-    ? columns.filter((c) => CSV_COLUMNS.some((col) => col.key === c))
+  const selectedColumns =
+    columns && columns.length ?
+      columns.filter((c) => CSV_COLUMNS.some((col) => col.key === c))
     : CSV_COLUMNS.map((c) => c.key);
 
   const csv = productsToCsv(products, selectedColumns);
@@ -337,12 +366,17 @@ export async function previewExport(req: Request, res: Response) {
     take: 10, // Preview first 10
   });
 
-  const selectedColumns = (columns && columns.length)
-    ? columns.filter((c) => CSV_COLUMNS.some((col) => col.key === c))
+  const selectedColumns =
+    columns && columns.length ?
+      columns.filter((c) => CSV_COLUMNS.some((col) => col.key === c))
     : CSV_COLUMNS.map((c) => c.key);
 
   const csv = productsToCsv(products, selectedColumns);
-  return res.json({ preview: csv, columns: selectedColumns, totalProducts: await prisma.product.count({ where }) });
+  return res.json({
+    preview: csv,
+    columns: selectedColumns,
+    totalProducts: await prisma.product.count({ where }),
+  });
 }
 
 export async function getExportLogs(req: Request, res: Response) {
@@ -350,7 +384,11 @@ export async function getExportLogs(req: Request, res: Response) {
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
   const { limit = 50, offset = 0 } = req.query as any;
   const { getExportLogs } = await import("../services/csv.service");
-  const result = await getExportLogs({ userId, limit: Number(limit), offset: Number(offset) });
+  const result = await getExportLogs({
+    userId,
+    limit: Number(limit),
+    offset: Number(offset),
+  });
   return res.json(result);
 }
 
@@ -381,8 +419,14 @@ export async function getDashboardStats(req: Request, res: Response) {
     ratingDistribution,
   ] = await Promise.all([
     prisma.product.count({ where: { importedById: userId } }),
-    prisma.importJob.aggregate({ where: { userId, status: "COMPLETED" }, _sum: { importedCount: true } }),
-    prisma.exportLog.aggregate({ where: { userId }, _sum: { productCount: true } }),
+    prisma.importJob.aggregate({
+      where: { userId, status: "COMPLETED" },
+      _sum: { importedCount: true },
+    }),
+    prisma.exportLog.aggregate({
+      where: { userId },
+      _sum: { productCount: true },
+    }),
     prisma.product.count({
       where: {
         importedById: userId,
@@ -393,15 +437,32 @@ export async function getDashboardStats(req: Request, res: Response) {
         ],
       },
     }),
-    prisma.product.aggregate({ where: { importedById: userId, productRating: { not: null } }, _avg: { productRating: true } }),
-    prisma.product.aggregate({ where: { importedById: userId, supplierPrice: { not: null } }, _avg: { supplierPrice: true } }),
-    prisma.systemLog.count({ where: { userId, source: "api-client", level: "INFO" } }),
-    prisma.systemLog.count({ where: { userId, source: "api-client", level: "ERROR" } }),
+    prisma.product.aggregate({
+      where: { importedById: userId, productRating: { not: null } },
+      _avg: { productRating: true },
+    }),
+    prisma.product.aggregate({
+      where: { importedById: userId, supplierPrice: { not: null } },
+      _avg: { supplierPrice: true },
+    }),
+    prisma.systemLog.count({
+      where: { userId, source: "api-client", level: "INFO" },
+    }),
+    prisma.systemLog.count({
+      where: { userId, source: "api-client", level: "ERROR" },
+    }),
     prisma.importJob.findMany({
       where: { userId },
       orderBy: { createdAt: "desc" },
       take: 10,
-      select: { id: true, keyword: true, categoryName: true, importedCount: true, status: true, createdAt: true },
+      select: {
+        id: true,
+        keyword: true,
+        categoryName: true,
+        importedCount: true,
+        status: true,
+        createdAt: true,
+      },
     }),
     prisma.product.groupBy({
       by: ["productRating"],

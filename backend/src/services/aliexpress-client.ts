@@ -628,7 +628,7 @@ export class AliExpressClient {
         p.currency_code ??
         env.ALIEXPRESS_DEFAULT_CURRENCY,
       productRating: rating,
-      ordersCount: String(orders ?? null),
+      ordersCount: orders != null ? String(orders) : null,
       shippingType: p.shippingType ?? p.shipping_type ?? null,
       shippingMethod: p.shippingMethod ?? p.shipping_method ?? null,
       destinationCountry: p.destinationCountry ?? p.destination_country ?? null,

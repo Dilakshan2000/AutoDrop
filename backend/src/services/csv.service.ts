@@ -32,32 +32,45 @@ export function escapeCsv(value: any): string {
   let str = String(value);
   // Preserve numeric price values as-is (no quotes needed unless they contain special chars)
   if (/^-?\d+(\.\d+)?$/.test(str)) return str;
-  if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
+  if (
+    str.includes(",") ||
+    str.includes('"') ||
+    str.includes("\n") ||
+    str.includes("\r")
+  ) {
     str = str.replace(/"/g, '""');
     return `"${str}"`;
   }
   return str;
 }
 
-export function productsToCsv(products: any[], columns: string[] = CSV_COLUMNS.map((c) => c.key)): string {
-  const header = columns.map((c) => {
-    const col = CSV_COLUMNS.find((x) => x.key === c);
-    return escapeCsv(col?.label ?? c);
-  }).join(",");
+export function productsToCsv(
+  products: any[],
+  columns: string[] = CSV_COLUMNS.map((c) => c.key),
+): string {
+  const header = columns
+    .map((c) => {
+      const col = CSV_COLUMNS.find((x) => x.key === c);
+      return escapeCsv(col?.label ?? c);
+    })
+    .join(",");
 
   const rows = products.map((p) =>
     columns
       .map((key) => {
         let val = p[key];
         if (key === "variants" || key === "specifications") {
-          val = val != null ? JSON.stringify(val) : "";
+          val =
+            val == null ? ""
+            : typeof val === "string" ? val
+            : JSON.stringify(val);
         }
         if (key === "importedAt" && val) {
           val = new Date(val).toISOString();
         }
         return escapeCsv(val);
       })
-      .join(",")
+      .join(","),
   );
 
   // Prepend UTF-8 BOM for Excel compatibility
@@ -83,7 +96,14 @@ export async function createExportLog({
   filePath?: string;
 }) {
   const log = await prisma.exportLog.create({
-    data: { id: crypto.randomUUID(), userId, importJobId, filename, productCount, filePath },
+    data: {
+      id: crypto.randomUUID(),
+      userId,
+      importJobId,
+      filename,
+      productCount,
+      filePath,
+    },
   });
   await createSystemLog({
     userId,

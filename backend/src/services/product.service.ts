@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { prisma } from "../lib/prisma";
 import { AliExpressClient } from "./aliexpress-client";
 import { createSystemLog } from "./logging";
@@ -28,7 +29,7 @@ export class ProductService {
   async searchProducts(
     apiConfigId: string,
     userId: string,
-    filters: ProductSearchFilters
+    filters: ProductSearchFilters,
   ): Promise<PaginatedSearchResult & { appliedFilters: ProductSearchFilters }> {
     const client = await this.getClientForConfig(apiConfigId);
 
@@ -54,7 +55,11 @@ export class ProductService {
       level: LogLevel.INFO,
       message: "Product search executed",
       source: "product-service",
-      meta: { filters, resultCount: filteredProducts.length, totalCount: result.totalCount },
+      meta: {
+        filters,
+        resultCount: filteredProducts.length,
+        totalCount: result.totalCount,
+      },
     });
 
     // Build appliedFilters reflecting all filters actually applied (API + local)
@@ -72,7 +77,8 @@ export class ProductService {
       products: filteredProducts,
       // totalCount from API is pre-filter; clients should not rely on it for pagination after local filtering.
       // Keep original totalCount for reference; hasMore based on filtered page count.
-      hasMore: filteredProducts.length >= (filters.pageSize ?? 50) && result.hasMore,
+      hasMore:
+        filteredProducts.length >= (filters.pageSize ?? 50) && result.hasMore,
       appliedFilters,
     };
   }
@@ -95,7 +101,7 @@ export class ProductService {
     userId: string;
     filters: ProductSearchFilters;
     requestedCount: number;
-    onProgress?: (progress: ImportProgress) => void;
+    onProgress?: (progress: ImportProgress) => void | Promise<void>;
     cancelSignal?: { cancelled: boolean };
   }): Promise<{
     imported: number;
@@ -143,7 +149,10 @@ export class ProductService {
         if (!page.products || page.products.length === 0) break;
 
         // Apply local filters (shipping, rating, price, orders)
-        const filteredPageProducts = this.applyLocalFilters(page.products, filters);
+        const filteredPageProducts = this.applyLocalFilters(
+          page.products,
+          filters,
+        );
 
         retrieved += filteredPageProducts.length;
 
@@ -189,7 +198,11 @@ export class ProductService {
           if (imported + duplicates + failed >= requestedCount) break;
         }
 
-        onProgress?.(report());
+        try {
+          await onProgress?.(report());
+        } catch (e) {
+          console.error("Import progress update failed:", e);
+        }
         pageIndex++;
 
         if (!page.hasMore) break;
@@ -246,43 +259,50 @@ export class ProductService {
 
   private applyLocalFilters(
     products: AliExpressProduct[],
-    filters: ProductSearchFilters
+    filters: ProductSearchFilters,
   ): AliExpressProduct[] {
     let result = products;
 
     if (filters.shippingType && filters.shippingType !== "any") {
       result = result.filter((p) =>
-        this.matchesShippingType(p, filters.shippingType as "free" | "paid")
+        this.matchesShippingType(p, filters.shippingType as "free" | "paid"),
       );
     }
 
     if (filters.minRating != null) {
       result = result.filter(
-        (p) => p.productRating != null && p.productRating! >= filters.minRating!
+        (p) =>
+          p.productRating != null && p.productRating! >= filters.minRating!,
       );
     }
 
     if (filters.minPrice != null) {
       result = result.filter(
-        (p) => p.supplierPrice != null && p.supplierPrice! >= filters.minPrice!
+        (p) => p.supplierPrice != null && p.supplierPrice! >= filters.minPrice!,
       );
     }
 
     if (filters.maxPrice != null) {
       result = result.filter(
-        (p) => p.supplierPrice != null && p.supplierPrice! <= filters.maxPrice!
+        (p) => p.supplierPrice != null && p.supplierPrice! <= filters.maxPrice!,
       );
     }
 
     if (filters.minOrders != null) {
-      result = result.filter((p) => this.ordersNumber(p.ordersCount) >= filters.minOrders!);
+      result = result.filter(
+        (p) => this.ordersNumber(p.ordersCount) >= filters.minOrders!,
+      );
     }
 
     return result;
   }
 
-  private async getClientForConfig(apiConfigId: string): Promise<AliExpressClient> {
-    const cfg = await prisma.apiConfig.findUnique({ where: { id: apiConfigId } });
+  private async getClientForConfig(
+    apiConfigId: string,
+  ): Promise<AliExpressClient> {
+    const cfg = await prisma.apiConfig.findUnique({
+      where: { id: apiConfigId },
+    });
     if (!cfg) {
       throw new Error("API config not found");
     }
@@ -295,7 +315,7 @@ export class ProductService {
   private async fetchPageWithRetry(
     client: AliExpressClient,
     apiConfigId: string,
-    filters: ProductSearchFilters
+    filters: ProductSearchFilters,
   ): Promise<PaginatedSearchResult> {
     let lastErr: any = null;
     for (let i = 0; i < 4; i++) {
@@ -312,7 +332,10 @@ export class ProductService {
     throw lastErr;
   }
 
-  private matchesShippingType(product: AliExpressProduct, type: "free" | "paid"): boolean {
+  private matchesShippingType(
+    product: AliExpressProduct,
+    type: "free" | "paid",
+  ): boolean {
     const shipPrice = product.shippingPrice ?? 0;
     const method = (product.shippingMethod ?? "").toLowerCase();
     const text = `${product.shippingType ?? ""} ${method}`.toLowerCase();
@@ -336,7 +359,7 @@ export class ProductService {
   private async createProduct(
     product: AliExpressProduct,
     userId: string,
-    jobId?: string
+    jobId?: string,
   ) {
     return await prisma.product.create({
       data: {
@@ -347,21 +370,24 @@ export class ProductService {
         productImage: product.productImage,
         categoryId: product.categoryId,
         categoryName: product.categoryName,
-        supplierPrice: product.supplierPrice != null ? product.supplierPrice : null,
-        shippingPrice: product.shippingPrice != null ? product.shippingPrice : null,
+        supplierPrice:
+          product.supplierPrice != null ? product.supplierPrice : null,
+        shippingPrice:
+          product.shippingPrice != null ? product.shippingPrice : null,
         totalCost: product.totalCost != null ? product.totalCost : null,
         currency: product.currency ?? undefined,
-        productRating: product.productRating != null ? product.productRating : null,
+        productRating:
+          product.productRating != null ? product.productRating : null,
         ordersCount: product.ordersCount ?? undefined,
         shippingType: product.shippingType,
         shippingMethod: product.shippingMethod,
         destinationCountry: product.destinationCountry,
         estimatedDelivery: product.estimatedDelivery,
-        availableStock: product.availableStock != null ? product.availableStock : null,
-        variants: product.variants ? JSON.parse(JSON.stringify(product.variants)) : null,
-        specifications: product.specifications
-          ? JSON.parse(JSON.stringify(product.specifications))
-          : null,
+        availableStock:
+          product.availableStock != null ? product.availableStock : null,
+        // variants/specifications are String (TEXT) columns -> store as JSON text.
+        variants: this.toJsonText(product.variants),
+        specifications: this.toJsonText(product.specifications),
         productDescription: product.productDescription,
         importedById: userId,
         importJobId: jobId,
@@ -371,7 +397,7 @@ export class ProductService {
 
   private async updateProductIfChanged(
     existingId: string,
-    product: AliExpressProduct
+    product: AliExpressProduct,
   ) {
     // Only update fields that are present (non-null) in the new data
     const data: any = {};
@@ -379,25 +405,40 @@ export class ProductService {
     if (product.productUrl != null) data.productUrl = product.productUrl;
     if (product.productImage != null) data.productImage = product.productImage;
     if (product.categoryName != null) data.categoryName = product.categoryName;
-    if (product.supplierPrice != null) data.supplierPrice = product.supplierPrice;
-    if (product.shippingPrice != null) data.shippingPrice = product.shippingPrice;
+    if (product.supplierPrice != null)
+      data.supplierPrice = product.supplierPrice;
+    if (product.shippingPrice != null)
+      data.shippingPrice = product.shippingPrice;
     if (product.totalCost != null) data.totalCost = product.totalCost;
     if (product.currency != null) data.currency = product.currency;
-    if (product.productRating != null) data.productRating = product.productRating;
+    if (product.productRating != null)
+      data.productRating = product.productRating;
     if (product.ordersCount != null) data.ordersCount = product.ordersCount;
     if (product.shippingType != null) data.shippingType = product.shippingType;
-    if (product.shippingMethod != null) data.shippingMethod = product.shippingMethod;
+    if (product.shippingMethod != null)
+      data.shippingMethod = product.shippingMethod;
     if (product.destinationCountry != null)
       data.destinationCountry = product.destinationCountry;
     if (product.estimatedDelivery != null)
       data.estimatedDelivery = product.estimatedDelivery;
-    if (product.availableStock != null) data.availableStock = product.availableStock;
+    if (product.availableStock != null)
+      data.availableStock = product.availableStock;
     if (product.productDescription != null)
       data.productDescription = product.productDescription;
 
     if (Object.keys(data).length > 0) {
       data.updatedAt = new Date();
       await prisma.product.update({ where: { id: existingId }, data });
+    }
+  }
+
+  private toJsonText(value: unknown): string | null {
+    if (value == null || value === "") return null;
+    if (typeof value === "string") return value;
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return null;
     }
   }
 
