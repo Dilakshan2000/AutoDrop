@@ -7,6 +7,8 @@ import {
   useSaveApiConfig,
   useTestApiConnection,
   useAliExpressAuthorizeUrl,
+  useAliExpressStatus,
+  useRefreshAliExpressToken,
 } from "@/services/api-hooks";
 import { useToast } from "@/hooks/use-toast";
 import { API_BASE } from "@/services/api";
@@ -35,12 +37,20 @@ export function ApiSettingsPage() {
   const { mutate: testConnection, isPending: testing } = useTestApiConnection();
   const { mutate: getAuthorizeUrl, isPending: gettingUrl } =
     useAliExpressAuthorizeUrl();
+  const {
+    data: status,
+    isPending: statusPending,
+    refetch: refetchStatus,
+  } = useAliExpressStatus();
+  const { mutate: refreshToken, isPending: refreshing } =
+    useRefreshAliExpressToken();
 
   const [form, setForm] = React.useState({
     appKey: "",
     appSecret: "",
   });
   const [formInitialized, setFormInitialized] = React.useState(false);
+  const [oauthInProgress, setOauthInProgress] = React.useState(false);
 
   // The backend returns the authoritative redirect URI. Fall back to the API
   // base (which already ends in /api) rather than the frontend origin.
@@ -74,12 +84,15 @@ export function ApiSettingsPage() {
     const err = searchParams.get("connect_error");
     if (!connected && !err) return;
 
+    setOauthInProgress(false);
+
     if (connected) {
       toast({
         title: "Connected",
         description: "AliExpress authorization completed.",
       });
       refetchConfig();
+      refetchStatus();
     } else if (err) {
       toast({
         title: "Connection failed",
@@ -95,7 +108,15 @@ export function ApiSettingsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
+  // Clear oauthInProgress on mount (in case of page refresh during flow)
+  React.useEffect(() => {
+    if (oauthInProgress && !searchParams.get("connected") && !searchParams.get("connect_error")) {
+      setOauthInProgress(false);
+    }
+  }, []);
+
   const authorize = async (appKey: string) => {
+    setOauthInProgress(true);
     getAuthorizeUrl(
       { appKey },
       {
@@ -105,6 +126,7 @@ export function ApiSettingsPage() {
           window.location.href = data.authorizeUrl;
         },
         onError: (err) => {
+          setOauthInProgress(false);
           toast({
             title: "Authorization failed",
             description: extractErrorMessage(err),
@@ -208,6 +230,8 @@ export function ApiSettingsPage() {
           title: "Connection successful",
           description: "AliExpress API is reachable.",
         });
+        refetchStatus();
+        refetchConfig();
       },
       onError: (err) => {
         toast({
@@ -219,8 +243,56 @@ export function ApiSettingsPage() {
     });
   };
 
-  const isAuthorized = config?.isAuthorized;
-  const apiStatus = config?.apiStatus;
+  // Determine connection state from the dedicated status endpoint
+  const connectionState = status?.state ?? (config?.isAuthorized ? "authorized" : "not_authorized");
+  const connectionMessage = status?.message ?? (config?.isAuthorized ? "Connected to AliExpress" : "Not connected to AliExpress");
+  
+  const getStateLabel = () => {
+    if (oauthInProgress) return "Authorizing with AliExpress...";
+    switch (connectionState) {
+      case "authorized": return "API Connected";
+      case "expired": return "Token Expired — Refresh Available";
+      case "refresh_failed": return "Refresh Token Expired — Re-authorize Required";
+      case "connection_failed": return "Connection Failed";
+      case "not_authorized": return "API Not Authorized";
+      case "not_configured":
+      default: return "API Not Configured";
+    }
+  };
+
+  const getStateColor = () => {
+    if (oauthInProgress) return "border-blue-500";
+    switch (connectionState) {
+      case "authorized": return "border-green-500";
+      case "expired": return "border-amber-500";
+      case "refresh_failed": return "border-red-500";
+      case "connection_failed": return "border-red-500";
+      case "not_authorized": return "border-amber-500";
+      case "not_configured":
+      default: return "border-gray-400";
+    }
+  };
+
+  const getStateIcon = () => {
+    if (oauthInProgress) {
+      return <RefreshCw className='h-5 w-5 text-blue-600 animate-spin' />;
+    }
+    switch (connectionState) {
+      case "authorized":
+        return <ShieldCheck className='h-5 w-5 text-green-600' />;
+      case "expired":
+        return <AlertTriangle className='h-5 w-5 text-amber-600' />;
+      case "refresh_failed":
+        return <AlertTriangle className='h-5 w-5 text-red-600' />;
+      case "connection_failed":
+        return <AlertTriangle className='h-5 w-5 text-red-600' />;
+      case "not_authorized":
+        return <AlertTriangle className='h-5 w-5 text-amber-600' />;
+      case "not_configured":
+      default:
+        return <AlertTriangle className='h-5 w-5 text-gray-400' />;
+    }
+  };
 
   return (
     <div className='space-y-6'>
@@ -235,21 +307,45 @@ export function ApiSettingsPage() {
       </div>
 
       {/* Status banner */}
-      <Card
-        className={`border-l-4 ${isAuthorized ? "border-green-500" : "border-amber-500"}`}>
+      <Card className={`border-l-4 ${getStateColor()}`}>
         <CardContent className='flex items-center gap-3'>
-          {isAuthorized ?
-            <ShieldCheck className='h-5 w-5 text-green-600' />
-          : <AlertTriangle className='h-5 w-5 text-amber-600' />}
+          {getStateIcon()}
           <div>
-            <p className='font-medium text-foreground'>
-              {isAuthorized ? "API Connected" : "API Not Configured"}
-            </p>
+            <p className='font-medium text-foreground'>{getStateLabel()}</p>
             <p className='text-xs text-muted-foreground'>
-              Status: {apiStatus ?? "CONFIGURED"} •{" "}
-              {config?.appKey ? "App Key set" : "No App Key"}
+              {oauthInProgress ? "Redirecting to AliExpress for approval..." : connectionMessage}
+              {statusPending && !oauthInProgress && " • Checking..."}
             </p>
           </div>
+          {/* Refresh button for expired/failed states */}
+          {(connectionState === "expired" || connectionState === "refresh_failed") && !oauthInProgress && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => refreshToken(undefined, {
+                onSuccess: () => {
+                  toast({ title: "Refreshed", description: "Access token refreshed successfully." });
+                  refetchStatus();
+                  refetchConfig();
+                },
+                onError: (err) => {
+                  toast({ title: "Refresh failed", description: String(err), variant: "destructive" });
+                },
+              })}
+              disabled={refreshing}
+              className="ml-auto"
+            >
+              {refreshing ? (
+                <>
+                  <RefreshCw className='h-4 w-4 mr-2 animate-spin' /> Refreshing...
+                </>
+              ) : (
+                <>
+                  <RefreshCw className='h-4 w-4 mr-2' /> Refresh Token
+                </>
+              )}
+            </Button>
+          )}
         </CardContent>
       </Card>
 
@@ -434,12 +530,26 @@ export function ApiSettingsPage() {
                     label='API Status'
                     value={config.apiStatus ?? "—"}
                   />
-                  {config.tokenExpiresAt && (
+                  <ConfigRow
+                    label='Connection State'
+                    value={status?.state ?? "unknown"}
+                  />
+                  {status?.tokenExpiresAt && (
                     <ConfigRow
-                      label='Token Expires'
-                      value={new Date(
-                        config.tokenExpiresAt,
-                      ).toLocaleDateString()}
+                      label='Access Token Expires'
+                      value={new Date(status.tokenExpiresAt).toLocaleString()}
+                    />
+                  )}
+                  {status?.refreshExpiresAt && (
+                    <ConfigRow
+                      label='Refresh Token Expires'
+                      value={new Date(status.refreshExpiresAt).toLocaleString()}
+                    />
+                  )}
+                  {status?.lastSuccessfulRequest && (
+                    <ConfigRow
+                      label='Last Successful Request'
+                      value={new Date(status.lastSuccessfulRequest).toLocaleString()}
                     />
                   )}
                 </>

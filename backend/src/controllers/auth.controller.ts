@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import crypto from "crypto";
 import {
   authenticateUser,
   createSession,
@@ -16,6 +17,44 @@ import { AliExpressClient } from "../services/aliexpress-client";
 import { env } from "../config/env";
 
 const isProduction = env.NODE_ENV === "production";
+
+/**
+ * Sign the OAuth state payload with HMAC-SHA256 using the configured secret.
+ * Returns base64url-encoded payload + "." + base64url-encoded signature.
+ */
+function signState(payload: object): string {
+  const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", env.OAUTH_STATE_HMAC_SECRET)
+    .update(data, "utf8")
+    .digest("base64url");
+  return `${data}.${sig}`;
+}
+
+/**
+ * Verify the HMAC signature on a signed state string.
+ * Returns the parsed payload if valid, null otherwise.
+ */
+function verifyState(signed: string | undefined): { userId: string; appKey: string; ts: number } | null {
+  if (!signed) return null;
+  const parts = signed.split(".");
+  if (parts.length !== 2) return null;
+  const [data, sig] = parts;
+  const expected = crypto
+    .createHmac("sha256", env.OAUTH_STATE_HMAC_SECRET)
+    .update(data, "utf8")
+    .digest("base64url");
+  if (sig !== expected) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(data, "base64url").toString());
+    if (!payload.userId || !payload.appKey || !payload.ts) return null;
+    // Optional: reject states older than 10 minutes
+    if (Date.now() - payload.ts > 10 * 60 * 1000) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * In production the SPA is served from a different origin (Vercel) than the
@@ -202,9 +241,7 @@ export async function aliExpressAuthorizeUrl(req: Request, res: Response) {
   }
 
   const redirectUri = env.ALIEXPRESS_REDIRECT_URI;
-  const state = Buffer.from(
-    JSON.stringify({ userId, appKey, ts: Date.now() }),
-  ).toString("base64url");
+  const state = signState({ userId, appKey, ts: Date.now() });
   const url =
     `${env.ALIEXPRESS_OAUTH_BASE}/authorize?response_type=code` +
     `&force_auth=true` +
@@ -223,24 +260,22 @@ export async function aliExpressCallback(req: Request, res: Response) {
 
   if (!code) return fail("Missing authorization code");
 
-  let decoded: { userId?: string; appKey?: string } = {};
-  try {
-    decoded = JSON.parse(
-      Buffer.from(String(state ?? ""), "base64url").toString(),
-    );
-  } catch {
-    // ignore - fall back to session cookie below
+  const decoded = verifyState(state);
+  if (!decoded) {
+    return fail("Invalid or expired authorization state. Please try again.");
   }
 
-  const userId = decoded.userId || (req as any).user?.id;
-  if (!userId)
-    return fail("Invalid or expired authorization state. Please try again.");
-
+  const userId = decoded.userId;
   const config = await prisma.apiConfig.findFirst({ where: { userId } });
   if (!config || !config.appSecret) {
     return fail(
       "Save your App Key and App Secret first, then authorize again.",
     );
+  }
+
+  // Verify the appKey matches what we sent (prevents substitution attacks)
+  if (config.appKey !== decoded.appKey) {
+    return fail("Authorization state mismatch. Please try again.");
   }
 
   try {
@@ -446,6 +481,116 @@ export async function testApiConnection(req: Request, res: Response) {
       level: LogLevel.ERROR,
       message: `API connection test failed: ${err.message}`,
       source: "settings",
+    });
+    return res.status(400).json({ ok: false, error: err.message });
+  }
+}
+
+/**
+ * Get the current AliExpress connection status for the authenticated user.
+ * Returns detailed status including token expiry, refresh state, and connection state.
+ */
+export async function getAliExpressStatus(req: Request, res: Response) {
+  const userId = (req as any).user?.id;
+  if (!userId) return res.status(401).json({ error: "Not authenticated" });
+
+  const config = await prisma.apiConfig.findFirst({ where: { userId } });
+  if (!config) {
+    return res.json({
+      state: "not_configured",
+      message: "No API configuration found",
+      configured: false,
+    });
+  }
+
+  const now = Date.now();
+  const tokenExpiresAt = config.tokenExpiresAt?.getTime() ?? 0;
+  const refreshExpiresAt = config.refreshExpiresAt?.getTime() ?? 0;
+
+  // Determine connection state
+  let state: "not_authorized" | "authorized" | "expired" | "refresh_failed" | "connection_failed" = "not_authorized";
+  let message = "Not connected to AliExpress";
+
+  if (!config.isAuthorized) {
+    state = "not_authorized";
+    message = "App Key/Secret saved but not authorized";
+  } else if (tokenExpiresAt > now + 5 * 60 * 1000) {
+    // Token valid with >5 min margin
+    state = "authorized";
+    message = "Connected to AliExpress";
+  } else if (tokenExpiresAt <= now && refreshExpiresAt > now) {
+    // Access token expired but refresh token still valid
+    state = "expired";
+    message = "Access token expired, refresh available";
+  } else if (refreshExpiresAt > 0 && refreshExpiresAt <= now) {
+    // Both tokens expired
+    state = "refresh_failed";
+    message = "Refresh token expired, re-authorization required";
+  } else if (config.apiStatus === "ERROR") {
+    state = "connection_failed";
+    message = "Last connection attempt failed";
+  } else if (config.accessToken) {
+    // Has token but no clear expiry, assume authorized
+    state = "authorized";
+    message = "Connected to AliExpress";
+  }
+
+  return res.json({
+    state,
+    message,
+    configured: true,
+    appKey: config.appKey,
+    isAuthorized: config.isAuthorized,
+    apiStatus: config.apiStatus,
+    tokenExpiresAt: config.tokenExpiresAt,
+    refreshExpiresAt: config.refreshExpiresAt,
+    lastSuccessfulRequest: config.lastSuccessfulRequest,
+  });
+}
+
+/**
+ * Manually trigger a token refresh. Useful when the frontend detects
+ * an expired token and wants to attempt refresh before prompting re-auth.
+ */
+export async function refreshAliExpressToken(req: Request, res: Response) {
+  const userId = (req as any).user?.id;
+  if (!userId) return res.status(401).json({ error: "Not authenticated" });
+
+  const config = await prisma.apiConfig.findFirst({ where: { userId } });
+  if (!config) {
+    return res.status(400).json({ error: "No API config found" });
+  }
+  if (!config.refreshToken) {
+    return res.status(400).json({ error: "No refresh token available. Please re-authorize." });
+  }
+
+  try {
+    const { AliExpressClient } = await import("../services/aliexpress-client");
+    const client = new AliExpressClient({
+      appKey: config.appKey,
+      appSecret:
+        config.appSecret ?
+          (await import("../lib/encryption")).decrypt(config.appSecret)
+        : "",
+      accessToken: null, // Will be fetched/refreshed by getAccessToken
+    });
+
+    // This will trigger a refresh if the token is expired
+    const newToken = await client.getAccessToken(config.id);
+
+    return res.json({
+      ok: true,
+      message: "Token refreshed successfully",
+      tokenExpiresAt: config.tokenExpiresAt, // Updated by getAccessToken
+    });
+  } catch (err: any) {
+    await createSystemLog({
+      userId,
+      apiConfigId: config.id,
+      level: LogLevel.ERROR,
+      message: `Manual token refresh failed: ${err.message}`,
+      source: "settings",
+      meta: { error: err.message },
     });
     return res.status(400).json({ ok: false, error: err.message });
   }

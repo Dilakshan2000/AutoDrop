@@ -9,6 +9,12 @@ import {
 } from "../types";
 import { createSystemLog } from "./logging";
 
+/**
+ * In-memory mutex to prevent concurrent token refreshes for the same apiConfigId.
+ * In a multi-instance deployment, consider using a Redis/distributed lock instead.
+ */
+const refreshMutex = new Map<string, Promise<string>>();
+
 export class AliExpressApiError extends Error {
   code?: string | number;
   subCode?: string;
@@ -202,43 +208,78 @@ export class AliExpressClient {
       return token;
     }
 
-    // Try refresh
+    // Try refresh with mutex to prevent concurrent refreshes
     if (refreshToken) {
+      // Check if a refresh is already in progress for this config
+      const existing = refreshMutex.get(apiConfigId);
+      if (existing) {
+        // Wait for the in-progress refresh to complete
+        try {
+          return await existing;
+        } catch {
+          // If the shared refresh failed, fall through to attempt our own
+        }
+      }
+
+      // Create a new refresh promise and store it in the mutex
+      const refreshPromise = this.performTokenRefresh(apiConfigId, cfg, refreshToken);
+      refreshMutex.set(apiConfigId, refreshPromise);
+
       try {
-        const refreshed = await this.refreshTokenFlow(refreshToken);
-        await prisma.apiConfig.update({
-          where: { id: apiConfigId },
-          data: {
-            accessToken: encrypt(refreshed.access_token),
-            refreshToken: refreshed.refresh_token
-              ? encrypt(refreshed.refresh_token)
-              : cfg.refreshToken,
-            tokenExpiresAt: refreshed.expires_in
-              ? new Date(Date.now() + refreshed.expires_in * 1000)
-              : null,
-            refreshExpiresAt: refreshed.refresh_expires_in
-              ? new Date(Date.now() + refreshed.refresh_expires_in * 1000)
-              : null,
-            isAuthorized: true,
-            apiStatus: "AUTHORIZED",
-            updatedAt: new Date(),
-          },
-        });
-        this.accessToken = refreshed.access_token;
-        return refreshed.access_token;
-      } catch (err: any) {
-        await createSystemLog({
-          level: "WARN",
-          message: "Token refresh failed, re-authorization required",
-          source: "api-client",
-          apiConfigId,
-          meta: { error: err?.message },
-        });
-        throw new Error("Access token expired and refresh failed. Please re-authorize.");
+        const newToken = await refreshPromise;
+        return newToken;
+      } finally {
+        // Clean up mutex entry after completion (success or failure)
+        if (refreshMutex.get(apiConfigId) === refreshPromise) {
+          refreshMutex.delete(apiConfigId);
+        }
       }
     }
 
     throw new Error("No valid access token. Please authorize the app first.");
+  }
+
+  /**
+   * Performs the actual token refresh. Called via mutex to ensure only one
+   * refresh runs at a time per apiConfigId.
+   */
+  private async performTokenRefresh(
+    apiConfigId: string,
+    cfg: any,
+    refreshToken: string
+  ): Promise<string> {
+    try {
+      const refreshed = await this.refreshTokenFlow(refreshToken);
+      await prisma.apiConfig.update({
+        where: { id: apiConfigId },
+        data: {
+          accessToken: encrypt(refreshed.access_token),
+          refreshToken: refreshed.refresh_token
+            ? encrypt(refreshed.refresh_token)
+            : cfg.refreshToken,
+          tokenExpiresAt: refreshed.expires_in
+            ? new Date(Date.now() + refreshed.expires_in * 1000)
+            : null,
+          refreshExpiresAt: refreshed.refresh_expires_in
+            ? new Date(Date.now() + refreshed.refresh_expires_in * 1000)
+            : null,
+          isAuthorized: true,
+          apiStatus: "AUTHORIZED",
+          updatedAt: new Date(),
+        },
+      });
+      this.accessToken = refreshed.access_token;
+      return refreshed.access_token;
+    } catch (err: any) {
+      await createSystemLog({
+        level: "WARN",
+        message: "Token refresh failed, re-authorization required",
+        source: "api-client",
+        apiConfigId,
+        meta: { error: err?.message },
+      });
+      throw new Error("Access token expired and refresh failed. Please re-authorize.");
+    }
   }
 
   private async refreshTokenFlow(refreshToken: string): Promise<any> {

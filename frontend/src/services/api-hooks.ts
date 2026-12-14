@@ -96,6 +96,49 @@ export function useAliExpressAuthorizeUrl() {
 }
 
 // ------------------------------------------------------------
+// AliExpress Connection Status
+// ------------------------------------------------------------
+export type AliExpressStatus = {
+  state: "not_configured" | "not_authorized" | "authorized" | "expired" | "refresh_failed" | "connection_failed";
+  message: string;
+  configured: boolean;
+  appKey?: string;
+  isAuthorized?: boolean;
+  apiStatus?: string;
+  tokenExpiresAt?: string | null;
+  refreshExpiresAt?: string | null;
+  lastSuccessfulRequest?: string | null;
+};
+
+export function useAliExpressStatus() {
+  return useQuery({
+    queryKey: ["aliexpress", "status"],
+    queryFn: async () => {
+      const { data } = await api.get<AliExpressStatus>("/auth/aliexpress/status");
+      return data;
+    },
+    // Poll every 30 seconds to keep status fresh
+    refetchInterval: 30_000,
+  });
+}
+
+export function useRefreshAliExpressToken() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const { data } = await api.post<{ ok: boolean; message?: string; error?: string }>(
+        "/auth/aliexpress/refresh",
+      );
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["aliexpress", "status"] });
+      qc.invalidateQueries({ queryKey: ["apiConfig"] });
+    },
+  });
+}
+
+// ------------------------------------------------------------
 // API Settings
 // ------------------------------------------------------------
 export type SaveApiConfigInput = {

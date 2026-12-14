@@ -26,6 +26,10 @@ router.get("/auth/me", wrap(authCtrl.me));
 router.post("/auth/aliexpress/url", requireAuth, wrap(authCtrl.aliExpressAuthorizeUrl));
 router.get("/auth/aliexpress/callback", wrap(authCtrl.aliExpressCallback));
 
+/* AliExpress Connection Status - protected */
+router.get("/auth/aliexpress/status", requireAuth, wrap(authCtrl.getAliExpressStatus));
+router.post("/auth/aliexpress/refresh", requireAuth, wrap(authCtrl.refreshAliExpressToken));
+
 /* API Settings - protected */
 router.get("/settings/api", requireAuth, wrap(authCtrl.getApiConfig));
 router.post("/settings/api", requireAuth, wrap(authCtrl.saveApiConfig));

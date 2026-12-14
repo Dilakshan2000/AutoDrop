@@ -81,6 +81,12 @@ export const env = {
   // Rate limiting
   RATE_LIMIT_WINDOW_MS: optionalInt("RATE_LIMIT_WINDOW_MS", 60_000),
   RATE_LIMIT_MAX_REQUESTS: optionalInt("RATE_LIMIT_MAX_REQUESTS", 100),
+  // OAuth state HMAC secret (used to sign/verify the state param)
+  // Optional in tests; defaults to a test secret if not provided
+  OAUTH_STATE_HMAC_SECRET: optional(
+    "OAUTH_STATE_HMAC_SECRET",
+    "test-oauth-state-hmac-secret-do-not-use-in-production",
+  ),
 };
 
 if (
