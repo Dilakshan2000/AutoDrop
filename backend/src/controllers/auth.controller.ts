@@ -434,18 +434,42 @@ export async function testApiConnection(req: Request, res: Response) {
   const userId = (req as any).user?.id;
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
   const config = await prisma.apiConfig.findFirst({ where: { userId } });
-  if (!config) return res.status(400).json({ error: "No API config found" });
+  if (!config) return res.status(400).json({ error: "No API config found. Please save your App Key and App Secret first." });
+
+  // Check if credentials are configured
+  if (!config.appKey) {
+    return res.status(400).json({ error: "App Key is not configured." });
+  }
+  if (!config.appSecret) {
+    return res.status(400).json({ error: "App Secret is not configured." });
+  }
+
+  // Check authorization status
+  if (!config.isAuthorized || !config.accessToken) {
+    return res.status(400).json({
+      error: "Not authorized. Please click 'Save & Connect to AliExpress' to complete OAuth authorization.",
+      requiresAuthorization: true,
+    });
+  }
+
+  // Decrypt credentials safely
+  let appSecret: string;
+  let accessToken: string | null = null;
+  try {
+    const { decrypt } = await import("../lib/encryption");
+    appSecret = decrypt(config.appSecret);
+    if (config.accessToken) {
+      accessToken = decrypt(config.accessToken);
+    }
+  } catch (err: any) {
+    return res.status(400).json({ error: `Credential decryption failed: ${err.message}` });
+  }
+
   const { AliExpressClient } = await import("../services/aliexpress-client");
   const client = new AliExpressClient({
     appKey: config.appKey,
-    appSecret:
-      config.appSecret ?
-        (await import("../lib/encryption")).decrypt(config.appSecret)
-      : "",
-    accessToken:
-      config.accessToken ?
-        (await import("../lib/encryption")).decrypt(config.accessToken)
-      : null,
+    appSecret,
+    accessToken,
   });
   try {
     await client.searchProducts(config.id, {
@@ -471,6 +495,11 @@ export async function testApiConnection(req: Request, res: Response) {
     });
     return res.json({ ok: true, message: "API connection successful" });
   } catch (err: any) {
+    // Preserve original error details for diagnostics
+    const errorMessage = err?.message ?? "Unknown error";
+    const errorCode = err?.code ?? err?.subCode ?? null;
+    const statusCode = err?.status ?? null;
+
     await prisma.apiConfig.update({
       where: { id: config.id },
       data: { apiStatus: "ERROR", updatedAt: new Date() },
@@ -479,10 +508,16 @@ export async function testApiConnection(req: Request, res: Response) {
       userId,
       apiConfigId: config.id,
       level: LogLevel.ERROR,
-      message: `API connection test failed: ${err.message}`,
+      message: `API connection test failed: ${errorMessage}`,
       source: "settings",
+      meta: { code: errorCode, status: statusCode },
     });
-    return res.status(400).json({ ok: false, error: err.message });
+    return res.status(400).json({
+      ok: false,
+      error: errorMessage,
+      code: errorCode,
+      status: statusCode,
+    });
   }
 }
 
