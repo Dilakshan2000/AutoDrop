@@ -83,15 +83,143 @@ export class AliExpressClient {
   }
 
   private buildCommonParams(method: string): Record<string, string> {
-    const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    // IOP expects the timestamp as epoch milliseconds.
     return {
       app_key: this.appKey,
       method,
       sign_method: "sha256",
-      timestamp,
+      timestamp: String(Date.now()),
       ...(this.accessToken ? { access_token: this.accessToken } : {}),
-      v: "2.0",
-      format: "json",
+    };
+  }
+
+  /**
+   * Base URL of the IOP REST gateway (used for /auth/token/create and
+   * /auth/token/refresh). Derived from ALIEXPRESS_OAUTH_BASE so no new
+   * environment variable is required:
+   *   https://api-sg.aliexpress.com/oauth -> https://api-sg.aliexpress.com/rest
+   */
+  private get restBase(): string {
+    const base = env.ALIEXPRESS_OAUTH_BASE.replace(/\/+$/, "");
+    return /\/oauth$/i.test(base) ?
+        base.replace(/\/oauth$/i, "/rest")
+      : `${base}/rest`;
+  }
+
+  /**
+   * Signed call to an IOP REST endpoint such as "/auth/token/create".
+   * REST signing = HMAC-SHA256(secret, apiPath + sortedKeyValueConcat), upper hex.
+   * NOTE: the legacy "/oauth/token" URL does not exist on api-sg.aliexpress.com
+   * and returns HTTP 404, which is why the authorize step used to fail.
+   */
+  private async restCall(
+    apiPath: string,
+    params: Record<string, string>,
+  ): Promise<any> {
+    const all: Record<string, string> = {
+      app_key: this.appKey,
+      sign_method: "sha256",
+      timestamp: String(Date.now()),
+      ...params,
+    };
+    const sorted = Object.keys(all)
+      .sort()
+      .map((k) => `${k}${all[k]}`)
+      .join("");
+    all.sign = crypto
+      .createHmac("sha256", this.appSecret)
+      .update(apiPath + sorted, "utf8")
+      .digest("hex")
+      .toUpperCase();
+
+    const url = `${this.restBase}${apiPath}`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
+          Accept: "application/json",
+        },
+        body: new URLSearchParams(all).toString(),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    const text = await res.text();
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      /* non-JSON body handled below */
+    }
+
+    const describe = () =>
+      data?.error_description ||
+      data?.message ||
+      data?.msg ||
+      data?.sub_msg ||
+      data?.error ||
+      (text ? text.slice(0, 300) : "") ||
+      res.statusText ||
+      "no response body";
+
+    if (!res.ok) {
+      const e = new AliExpressApiError(
+        `AliExpress ${apiPath} failed (HTTP ${res.status}): ${describe()}`,
+      );
+      e.status = res.status;
+      throw e;
+    }
+    if (!data) {
+      throw new AliExpressApiError(
+        `Unexpected response from AliExpress ${apiPath}: ${text.slice(0, 200)}`,
+      );
+    }
+    // IOP error shape: { code: "<non-zero>", message, type, request_id }
+    const code = data.code;
+    if (
+      code !== undefined &&
+      code !== null &&
+      String(code) !== "0" &&
+      !data.access_token
+    ) {
+      const e = new AliExpressApiError(
+        `AliExpress error ${code}: ${describe()}`,
+      );
+      e.code = code;
+      e.status = res.status;
+      throw e;
+    }
+    if (data.error && !data.access_token) {
+      const e = new AliExpressApiError(describe());
+      e.code = data.error;
+      throw e;
+    }
+    return data;
+  }
+
+  private normalizeTokenResponse(data: any) {
+    const expireTime = Number(data.expire_time ?? 0);
+    const refreshValidTime = Number(data.refresh_token_valid_time ?? 0);
+    return {
+      access_token: data.access_token,
+      refresh_token: data.refresh_token,
+      expires_in: data.expires_in ?? data.expire_in,
+      expire_time: expireTime > 0 ? expireTime : undefined, // epoch ms
+      refresh_expires_in:
+        data.refresh_expires_in ??
+        (refreshValidTime > Date.now() ?
+          Math.round((refreshValidTime - Date.now()) / 1000)
+        : undefined),
+      token_type: data.token_type,
+      scope: data.scope,
+      user_id: data.user_id,
+      seller_id: data.seller_id,
     };
   }
 
@@ -102,7 +230,7 @@ export class AliExpressClient {
   private async request<T = any>(
     method: string,
     params: Record<string, string>,
-    retries = 3
+    retries = 3,
   ): Promise<T> {
     const common = this.buildCommonParams(method);
     const allParams = { ...common, ...params };
@@ -118,7 +246,9 @@ export class AliExpressClient {
 
         const res = await fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
+          },
           body: new URLSearchParams(allParams).toString(),
           signal: controller.signal,
         });
@@ -126,7 +256,9 @@ export class AliExpressClient {
         clearTimeout(timeoutId);
 
         if (res.status === 429) {
-          const apiErr = new AliExpressApiError("AliExpress rate limit exceeded. Please retry later.");
+          const apiErr = new AliExpressApiError(
+            "AliExpress rate limit exceeded. Please retry later.",
+          );
           apiErr.status = 429;
           throw apiErr;
         }
@@ -140,7 +272,7 @@ export class AliExpressClient {
           data = JSON.parse(text);
         } catch {
           throw new AliExpressApiError(
-            `Non-JSON response (HTTP ${res.status}): ${text.slice(0, 200)}`
+            `Non-JSON response (HTTP ${res.status}): ${text.slice(0, 200)}`,
           );
         }
 
@@ -149,7 +281,7 @@ export class AliExpressClient {
         if (data.error_response) {
           const err = data.error_response;
           const apiErr = new AliExpressApiError(
-            err.sub_msg || err.msg || "AliExpress API error"
+            err.sub_msg || err.msg || "AliExpress API error",
           ) as AliExpressApiError;
           apiErr.code = err.code;
           apiErr.subCode = err.sub_code;
@@ -157,7 +289,12 @@ export class AliExpressClient {
           apiErr.status = res.status;
 
           // Auth errors -> throw so caller can refresh
-          if (apiErr.subCode && /invalid_session|access_token|invalid.access.token/i.test(String(apiErr.subCode))) {
+          if (
+            apiErr.subCode &&
+            /invalid_session|access_token|invalid.access.token/i.test(
+              String(apiErr.subCode),
+            )
+          ) {
             throw apiErr;
           }
           throw apiErr;
@@ -166,7 +303,11 @@ export class AliExpressClient {
         return data;
       } catch (err: any) {
         lastError = err;
-        if (err instanceof AliExpressApiError && err.subCode && /invalid_session|access_token/i.test(String(err.subCode))) {
+        if (
+          err instanceof AliExpressApiError &&
+          err.subCode &&
+          /invalid_session|access_token/i.test(String(err.subCode))
+        ) {
           // Don't retry auth errors
           throw err;
         }
@@ -192,7 +333,9 @@ export class AliExpressClient {
 
   async getAccessToken(apiConfigId: string): Promise<string> {
     // Fetch latest encrypted tokens from DB
-    const cfg = await prisma.apiConfig.findUnique({ where: { id: apiConfigId } });
+    const cfg = await prisma.apiConfig.findUnique({
+      where: { id: apiConfigId },
+    });
     if (!cfg) {
       throw new Error("API config not found");
     }
@@ -203,7 +346,10 @@ export class AliExpressClient {
     // If token still valid (with 5 min margin), use it. A manually pasted
     // token has no stored expiry, so treat it as usable and let the API
     // reject it if it has actually expired.
-    if (token && (!expiresAt || new Date(expiresAt).getTime() > Date.now() + 5 * 60 * 1000)) {
+    if (
+      token &&
+      (!expiresAt || new Date(expiresAt).getTime() > Date.now() + 5 * 60 * 1000)
+    ) {
       this.accessToken = token;
       return token;
     }
@@ -222,7 +368,11 @@ export class AliExpressClient {
       }
 
       // Create a new refresh promise and store it in the mutex
-      const refreshPromise = this.performTokenRefresh(apiConfigId, cfg, refreshToken);
+      const refreshPromise = this.performTokenRefresh(
+        apiConfigId,
+        cfg,
+        refreshToken,
+      );
       refreshMutex.set(apiConfigId, refreshPromise);
 
       try {
@@ -246,7 +396,7 @@ export class AliExpressClient {
   private async performTokenRefresh(
     apiConfigId: string,
     cfg: any,
-    refreshToken: string
+    refreshToken: string,
   ): Promise<string> {
     try {
       const refreshed = await this.refreshTokenFlow(refreshToken);
@@ -254,14 +404,17 @@ export class AliExpressClient {
         where: { id: apiConfigId },
         data: {
           accessToken: encrypt(refreshed.access_token),
-          refreshToken: refreshed.refresh_token
-            ? encrypt(refreshed.refresh_token)
+          refreshToken:
+            refreshed.refresh_token ?
+              encrypt(refreshed.refresh_token)
             : cfg.refreshToken,
-          tokenExpiresAt: refreshed.expires_in
-            ? new Date(Date.now() + refreshed.expires_in * 1000)
+          tokenExpiresAt:
+            refreshed.expires_in ?
+              new Date(Date.now() + refreshed.expires_in * 1000)
             : null,
-          refreshExpiresAt: refreshed.refresh_expires_in
-            ? new Date(Date.now() + refreshed.refresh_expires_in * 1000)
+          refreshExpiresAt:
+            refreshed.refresh_expires_in ?
+              new Date(Date.now() + refreshed.refresh_expires_in * 1000)
             : null,
           isAuthorized: true,
           apiStatus: "AUTHORIZED",
@@ -278,222 +431,54 @@ export class AliExpressClient {
         apiConfigId,
         meta: { error: err?.message },
       });
-      throw new Error("Access token expired and refresh failed. Please re-authorize.");
+      throw new Error(
+        "Access token expired and refresh failed. Please re-authorize.",
+      );
     }
   }
 
   /**
-   * Refresh an expired access token using the AliExpress IOP OAuth 2.0 token endpoint.
-   *
-   * IOP uses standard OAuth 2.0 refresh flow:
-   *   POST https://api-sg.aliexpress.com/oauth/token
-   *   grant_type=refresh_token
-   *   refresh_token=<refresh_token>
-   *   client_id=<app_key>
-   *   client_secret=<app_secret>
+   * Refresh an expired access token via the IOP REST endpoint
+   *   POST https://api-sg.aliexpress.com/rest/auth/token/refresh
    */
   private async refreshTokenFlow(refreshToken: string): Promise<any> {
-    const tokenUrl = `${env.ALIEXPRESS_OAUTH_BASE}/token`;
-
-    const params = new URLSearchParams({
-      grant_type: "refresh_token",
+    const data = await this.restCall("/auth/token/refresh", {
       refresh_token: refreshToken,
-      client_id: this.appKey,
-      client_secret: this.appSecret,
     });
-
-    const res = await fetch(tokenUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
-        Accept: "application/json",
-      },
-      body: params.toString(),
-    });
-
-    // Read response body safely as text first
-    const text = await res.text();
-
-    // Handle non-2xx responses
-    if (!res.ok) {
-      let errorMsg = `HTTP ${res.status}: ${res.statusText}`;
-      try {
-        const errorData = JSON.parse(text);
-        if (errorData.error_description) {
-          errorMsg = errorData.error_description;
-        } else if (errorData.error) {
-          errorMsg = errorData.error;
-        } else if (errorData.message) {
-          errorMsg = errorData.message;
-        }
-      } catch {
-        if (text) errorMsg = text.slice(0, 500);
-      }
-      const apiErr = new AliExpressApiError(errorMsg);
-      apiErr.status = res.status;
-      throw apiErr;
-    }
-
-    // Handle empty response
-    if (!text || text.trim() === "") {
-      throw new AliExpressApiError("Empty response from token refresh endpoint");
-    }
-
-    // Parse JSON response
-    let data: any;
-    try {
-      data = JSON.parse(text);
-    } catch (e) {
-      throw new AliExpressApiError(
-        `Malformed JSON response from token refresh endpoint: ${text.slice(0, 200)}`
-      );
-    }
-
-    // Check for OAuth error response
-    if (data.error) {
-      const errorMsg = data.error_description || data.error || "Token refresh failed";
-      const apiErr = new AliExpressApiError(errorMsg);
-      apiErr.code = data.error;
-      throw apiErr;
-    }
-
-    // Successful response should contain access_token
     if (!data.access_token) {
       throw new AliExpressApiError(
-        `Token refresh response missing access_token: ${JSON.stringify(data).slice(0, 200)}`
+        `Token refresh response missing access_token: ${JSON.stringify(data).slice(0, 200)}`,
       );
     }
-
-    return {
-      access_token: data.access_token,
-      refresh_token: data.refresh_token,
-      expires_in: data.expires_in,
-      refresh_expires_in: data.refresh_expires_in,
-      token_type: data.token_type,
-      scope: data.scope,
-    };
+    return this.normalizeTokenResponse(data);
   }
 
   /**
    * Exchange the OAuth authorization `code` (received on the callback URL)
-   * for an access token using the AliExpress IOP (International Open Platform)
-   * OAuth 2.0 token endpoint.
-   *
-   * IOP uses standard OAuth 2.0 (not TOP signed requests):
-   *   POST https://api-sg.aliexpress.com/oauth/token
-   *   grant_type=authorization_code
-   *   code=<authorization_code>
-   *   redirect_uri=<redirect_uri>
-   *   client_id=<app_key>
-   *   client_secret=<app_secret>
+   * for an access token using the IOP REST endpoint
+   *   POST https://api-sg.aliexpress.com/rest/auth/token/create
+   * (signed with the App Secret; redirect_uri is not part of this call).
    */
-  async exchangeCodeForToken(code: string, redirectUri: string): Promise<any> {
-    const tokenUrl = `${env.ALIEXPRESS_OAUTH_BASE}/token`;
-
-    const params = new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: redirectUri,
-      client_id: this.appKey,
-      client_secret: this.appSecret,
-    });
-
+  async exchangeCodeForToken(
+    code: string,
+    _redirectUri?: string,
+  ): Promise<any> {
     let lastError: any = null;
     for (let attempt = 0; attempt <= 2; attempt++) {
       try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 30000);
-
-        const res = await fetch(tokenUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
-            Accept: "application/json",
-          },
-          body: params.toString(),
-          signal: controller.signal,
-        });
-
-        clearTimeout(timeoutId);
-
-        // Read response body safely as text first
-        const text = await res.text();
-
-        // Handle non-2xx responses
-        if (!res.ok) {
-          // Try to parse error response
-          let errorMsg = `HTTP ${res.status}: ${res.statusText}`;
-          try {
-            const errorData = JSON.parse(text);
-            if (errorData.error_description) {
-              errorMsg = errorData.error_description;
-            } else if (errorData.error) {
-              errorMsg = errorData.error;
-            } else if (errorData.message) {
-              errorMsg = errorData.message;
-            }
-          } catch {
-            // If not JSON, use text (truncated)
-            if (text) errorMsg = text.slice(0, 500);
-          }
-          const apiErr = new AliExpressApiError(errorMsg);
-          apiErr.status = res.status;
-          throw apiErr;
-        }
-
-        // Handle empty response
-        if (!text || text.trim() === "") {
-          throw new AliExpressApiError("Empty response from token endpoint");
-        }
-
-        // Parse JSON response
-        let data: any;
-        try {
-          data = JSON.parse(text);
-        } catch (e) {
-          throw new AliExpressApiError(
-            `Malformed JSON response from token endpoint: ${text.slice(0, 200)}`
-          );
-        }
-
-        // Check for OAuth error response (standard OAuth 2.0 error format)
-        if (data.error) {
-          const errorMsg = data.error_description || data.error || "Token exchange failed";
-          const apiErr = new AliExpressApiError(errorMsg);
-          apiErr.code = data.error;
-          throw apiErr;
-        }
-
-        // Successful response should contain access_token
+        const data = await this.restCall("/auth/token/create", { code });
         if (!data.access_token) {
           throw new AliExpressApiError(
-            `Token response missing access_token: ${JSON.stringify(data).slice(0, 200)}`
+            `Token response missing access_token: ${JSON.stringify(data).slice(0, 200)}`,
           );
         }
-
-        // Normalize response to match expected format
-        return {
-          access_token: data.access_token,
-          refresh_token: data.refresh_token,
-          expires_in: data.expires_in,
-          refresh_expires_in: data.refresh_expires_in,
-          token_type: data.token_type,
-          scope: data.scope,
-        };
+        return this.normalizeTokenResponse(data);
       } catch (err: any) {
         lastError = err;
-        // Don't retry on auth errors or client errors (4xx)
-        if (err instanceof AliExpressApiError && err.status && err.status >= 400 && err.status < 500) {
-          throw err;
-        }
-        if (err.name === "AbortError") {
-          // timeout - retry
-          continue;
-        }
-        // Network/transient errors - retry with backoff
+        // Auth codes are single-use: never retry API / 4xx errors.
+        if (err instanceof AliExpressApiError) throw err;
         if (attempt < 2) {
-          const backoffMs = Math.min(1000 * 2 ** attempt, 10000);
-          await new Promise((r) => setTimeout(r, backoffMs));
+          await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
           continue;
         }
         throw err;
@@ -508,13 +493,14 @@ export class AliExpressClient {
 
   async searchProducts(
     apiConfigId: string,
-    filters: ProductSearchFilters
+    filters: ProductSearchFilters,
   ): Promise<PaginatedSearchResult> {
     await this.getAccessToken(apiConfigId);
 
     const pageSize = filters.pageSize ?? this.defaultPageSize;
     const pageIndex = filters.pageIndex ?? 1;
-    const country = filters.destinationCountry ?? env.ALIEXPRESS_DEFAULT_COUNTRY;
+    const country =
+      filters.destinationCountry ?? env.ALIEXPRESS_DEFAULT_COUNTRY;
     const currency = filters.currency ?? env.ALIEXPRESS_DEFAULT_CURRENCY;
     const locale = env.ALIEXPRESS_DEFAULT_LOCALE;
 
@@ -541,7 +527,7 @@ export class AliExpressClient {
     apiConfigId: string,
     productId: string,
     country?: string,
-    currency?: string
+    currency?: string,
   ): Promise<any> {
     await this.getAccessToken(apiConfigId);
 
@@ -563,29 +549,36 @@ export class AliExpressClient {
 
   private normalizeSearchResponse(data: any): PaginatedSearchResult {
     const respKey = Object.keys(data).find((k) =>
-      k.toLowerCase().includes("text_search_response")
+      k.toLowerCase().includes("text_search_response"),
     );
     const resp = respKey ? data[respKey] : data;
     const code = resp.code;
 
     if (code !== "00" && code !== 0 && code !== "0") {
       throw new AliExpressApiError(
-        resp.msg || `API returned code ${code}`
+        resp.msg || `API returned code ${code}`,
       ) as AliExpressApiError;
       // note: throw unreachable; kept for clarity
     }
 
     const dataBlock = resp.data ?? resp;
     const productsRaw =
-      dataBlock?.products?.selection_search_product ?? dataBlock?.products ?? [];
+      dataBlock?.products?.selection_search_product ??
+      dataBlock?.products ??
+      [];
 
-    const products: AliExpressProduct[] = Array.isArray(productsRaw)
-      ? productsRaw.map((p: any) => this.normalizeProduct(p))
+    const products: AliExpressProduct[] =
+      Array.isArray(productsRaw) ?
+        productsRaw.map((p: any) => this.normalizeProduct(p))
       : [];
 
     const pageIndex = Number(dataBlock.pageIndex ?? dataBlock.page_index ?? 1);
-    const pageSize = Number(dataBlock.pageSize ?? dataBlock.page_size ?? products.length);
-    const totalCount = Number(dataBlock.totalCount ?? dataBlock.total_count ?? products.length);
+    const pageSize = Number(
+      dataBlock.pageSize ?? dataBlock.page_size ?? products.length,
+    );
+    const totalCount = Number(
+      dataBlock.totalCount ?? dataBlock.total_count ?? products.length,
+    );
 
     return {
       products,
@@ -598,8 +591,11 @@ export class AliExpressClient {
 
   private normalizeProduct(p: any): AliExpressProduct {
     // AliExpress dropshipping text search returns lowercase camel fields
-    const price = parseFloat(p.targetSalePrice ?? p.target_sale_price ?? "0") || undefined;
-    const origPrice = parseFloat(p.targetOriginalPrice ?? p.target_original_price ?? "0") || undefined;
+    const price =
+      parseFloat(p.targetSalePrice ?? p.target_sale_price ?? "0") || undefined;
+    const origPrice =
+      parseFloat(p.targetOriginalPrice ?? p.target_original_price ?? "0") ||
+      undefined;
     // AliExpress returns shipping cost in dedicated fields; fall back to 0 (free/unknown) rather than
     // miscomputing it as the discount between original and sale price.
     const shippingRaw =
@@ -611,9 +607,9 @@ export class AliExpressClient {
       p.freight_price ??
       null;
     const shippingPrice =
-      shippingRaw != null && shippingRaw !== ""
-        ? (parseFloat(String(shippingRaw)) || 0)
-        : undefined;
+      shippingRaw != null && shippingRaw !== "" ?
+        parseFloat(String(shippingRaw)) || 0
+      : undefined;
     const rating = parseFloat(p.score ?? p.product_rating ?? "0") || undefined;
     const orders = p.orders ?? p.lastest_volume ?? null;
 
@@ -627,7 +623,10 @@ export class AliExpressClient {
       supplierPrice: price,
       shippingPrice,
       totalCost: price !== undefined ? price + (shippingPrice ?? 0) : undefined,
-      currency: p.targetOriginalPriceCurrency ?? p.currency_code ?? env.ALIEXPRESS_DEFAULT_CURRENCY,
+      currency:
+        p.targetOriginalPriceCurrency ??
+        p.currency_code ??
+        env.ALIEXPRESS_DEFAULT_CURRENCY,
       productRating: rating,
       ordersCount: String(orders ?? null),
       shippingType: p.shippingType ?? p.shipping_type ?? null,
