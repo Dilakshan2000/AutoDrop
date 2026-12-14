@@ -395,8 +395,8 @@ export async function getDashboardStats(req: Request, res: Response) {
     }),
     prisma.product.aggregate({ where: { importedById: userId, productRating: { not: null } }, _avg: { productRating: true } }),
     prisma.product.aggregate({ where: { importedById: userId, supplierPrice: { not: null } }, _avg: { supplierPrice: true } }),
-    prisma.systemLog.count({ where: { source: "api-client", level: "INFO" } }),
-    prisma.systemLog.count({ where: { source: "api-client", level: "ERROR" } }),
+    prisma.systemLog.count({ where: { userId, source: "api-client", level: "INFO" } }),
+    prisma.systemLog.count({ where: { userId, source: "api-client", level: "ERROR" } }),
     prisma.importJob.findMany({
       where: { userId },
       orderBy: { createdAt: "desc" },

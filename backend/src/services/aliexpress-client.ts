@@ -119,6 +119,15 @@ export class AliExpressClient {
 
         clearTimeout(timeoutId);
 
+        if (res.status === 429) {
+          const apiErr = new AliExpressApiError("AliExpress rate limit exceeded. Please retry later.");
+          apiErr.status = 429;
+          throw apiErr;
+        }
+        if (!res.ok) {
+          throw new AliExpressApiError(`HTTP ${res.status}: ${res.statusText}`);
+        }
+
         const text = await res.text();
         let data: any;
         try {
@@ -399,7 +408,20 @@ export class AliExpressClient {
     // AliExpress dropshipping text search returns lowercase camel fields
     const price = parseFloat(p.targetSalePrice ?? p.target_sale_price ?? "0") || undefined;
     const origPrice = parseFloat(p.targetOriginalPrice ?? p.target_original_price ?? "0") || undefined;
-    const shippingPrice = origPrice && price ? Math.max(0, origPrice - price) : undefined;
+    // AliExpress returns shipping cost in dedicated fields; fall back to 0 (free/unknown) rather than
+    // miscomputing it as the discount between original and sale price.
+    const shippingRaw =
+      p.shippingPrice ??
+      p.shipping_price ??
+      p.shippingFee ??
+      p.shipping_fee ??
+      p.freightPrice ??
+      p.freight_price ??
+      null;
+    const shippingPrice =
+      shippingRaw != null && shippingRaw !== ""
+        ? (parseFloat(String(shippingRaw)) || 0)
+        : undefined;
     const rating = parseFloat(p.score ?? p.product_rating ?? "0") || undefined;
     const orders = p.orders ?? p.lastest_volume ?? null;
 

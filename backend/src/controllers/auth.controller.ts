@@ -315,26 +315,39 @@ export async function saveApiConfig(req: Request, res: Response) {
 
   const { appKey, appSecret, accessToken, refreshToken } = req.body as {
     appKey: string;
-    appSecret: string;
+    appSecret?: string;
     accessToken?: string;
     refreshToken?: string;
   };
-  if (!appKey || !appSecret) {
-    return res
-      .status(400)
-      .json({ error: "App Key and App Secret are required" });
+  if (!appKey) {
+    return res.status(400).json({ error: "App Key is required" });
   }
 
   let config = await prisma.apiConfig.findFirst({ where: { userId } });
+
+  // If updating existing config and no new appSecret provided, keep the existing one
+  const hasExistingSecret = config?.appSecret;
+  const shouldUpdateSecret = appSecret && appSecret.length > 0;
+
+  if (!config && !shouldUpdateSecret) {
+    return res
+      .status(400)
+      .json({ error: "App Secret is required for initial configuration" });
+  }
+
   const data: any = {
     appKey,
-    appSecret: encrypt(appSecret),
     accessToken: accessToken ? encrypt(accessToken) : undefined,
     refreshToken: refreshToken ? encrypt(refreshToken) : undefined,
     isAuthorized: accessToken ? true : (config?.isAuthorized ?? false),
     apiStatus: accessToken ? "AUTHORIZED" : (config?.apiStatus ?? "CONFIGURED"),
     updatedAt: new Date(),
   };
+
+  if (shouldUpdateSecret) {
+    data.appSecret = encrypt(appSecret);
+  }
+
   if (config) {
     config = await prisma.apiConfig.update({ where: { id: config.id }, data });
   } else {

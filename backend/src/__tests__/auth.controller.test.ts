@@ -162,6 +162,7 @@ describe("POST /auth/login (login controller)", () => {
     );
     expect(res.json).toHaveBeenCalledWith({
       user: { id: USER_ID, email: "a@b.com", name: "Alice", role: "USER" },
+      token: expect.any(String),
     });
   });
 

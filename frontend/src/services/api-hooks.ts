@@ -100,7 +100,7 @@ export function useAliExpressAuthorizeUrl() {
 // ------------------------------------------------------------
 export type SaveApiConfigInput = {
   appKey: string;
-  appSecret: string;
+  appSecret?: string;
   accessToken?: string;
   refreshToken?: string;
 };

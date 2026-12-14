@@ -45,33 +45,8 @@ export class ProductService {
     const result = await client.searchProducts(apiConfigId, apiFilters);
 
     // Local post-filtering for filters API doesn't support natively
-    let products = result.products;
-
-    if (filters.shippingType && filters.shippingType !== "any") {
-      products = products.filter((p) => this.matchesShippingType(p, filters.shippingType as "free" | "paid"));
-    }
-
-    if (filters.minRating != null) {
-      products = products.filter(
-        (p) => p.productRating != null && p.productRating! >= filters.minRating!
-      );
-    }
-
-    if (filters.minPrice != null) {
-      products = products.filter(
-        (p) => p.supplierPrice != null && p.supplierPrice! >= filters.minPrice!
-      );
-    }
-
-    if (filters.maxPrice != null) {
-      products = products.filter(
-        (p) => p.supplierPrice != null && p.supplierPrice! <= filters.maxPrice!
-      );
-    }
-
-    if (filters.minOrders != null) {
-      products = products.filter((p) => this.ordersNumber(p.ordersCount) >= filters.minOrders!);
-    }
+    const filteredProducts = this.applyLocalFilters(result.products, filters);
+    const filteredTotalCount = filteredProducts.length; // Note: This is page-filtered, not total
 
     await createSystemLog({
       userId,
@@ -79,13 +54,26 @@ export class ProductService {
       level: LogLevel.INFO,
       message: "Product search executed",
       source: "product-service",
-      meta: { filters, resultCount: products.length, totalCount: result.totalCount },
+      meta: { filters, resultCount: filteredProducts.length, totalCount: result.totalCount },
     });
+
+    // Build appliedFilters reflecting all filters actually applied (API + local)
+    const appliedFilters: ProductSearchFilters = {
+      ...apiFilters,
+      shippingType: filters.shippingType,
+      minRating: filters.minRating,
+      minPrice: filters.minPrice,
+      maxPrice: filters.maxPrice,
+      minOrders: filters.minOrders,
+    };
 
     return {
       ...result,
-      products,
-      appliedFilters: apiFilters,
+      products: filteredProducts,
+      // totalCount from API is pre-filter; clients should not rely on it for pagination after local filtering.
+      // Keep original totalCount for reference; hasMore based on filtered page count.
+      hasMore: filteredProducts.length >= (filters.pageSize ?? 50) && result.hasMore,
+      appliedFilters,
     };
   }
 
@@ -154,9 +142,12 @@ export class ProductService {
 
         if (!page.products || page.products.length === 0) break;
 
-        retrieved += page.products.length;
+        // Apply local filters (shipping, rating, price, orders)
+        const filteredPageProducts = this.applyLocalFilters(page.products, filters);
 
-        for (const product of page.products) {
+        retrieved += filteredPageProducts.length;
+
+        for (const product of filteredPageProducts) {
           if (cancelSignal?.cancelled) break;
           if (!product.productId) continue;
 
@@ -169,9 +160,9 @@ export class ProductService {
           }
           seenIds.add(product.productId);
 
-          // Dedup against database
-          const existing = await prisma.product.findUnique({
-            where: { productId: product.productId },
+          // Dedup against database - SCOPED BY USER
+          const existing = await prisma.product.findFirst({
+            where: { productId: product.productId, importedById: userId },
           });
           if (existing) {
             // Update rather than overwrite with nulls
@@ -253,6 +244,43 @@ export class ProductService {
   /*  Helpers                                                           */
   /* ------------------------------------------------------------------ */
 
+  private applyLocalFilters(
+    products: AliExpressProduct[],
+    filters: ProductSearchFilters
+  ): AliExpressProduct[] {
+    let result = products;
+
+    if (filters.shippingType && filters.shippingType !== "any") {
+      result = result.filter((p) =>
+        this.matchesShippingType(p, filters.shippingType as "free" | "paid")
+      );
+    }
+
+    if (filters.minRating != null) {
+      result = result.filter(
+        (p) => p.productRating != null && p.productRating! >= filters.minRating!
+      );
+    }
+
+    if (filters.minPrice != null) {
+      result = result.filter(
+        (p) => p.supplierPrice != null && p.supplierPrice! >= filters.minPrice!
+      );
+    }
+
+    if (filters.maxPrice != null) {
+      result = result.filter(
+        (p) => p.supplierPrice != null && p.supplierPrice! <= filters.maxPrice!
+      );
+    }
+
+    if (filters.minOrders != null) {
+      result = result.filter((p) => this.ordersNumber(p.ordersCount) >= filters.minOrders!);
+    }
+
+    return result;
+  }
+
   private async getClientForConfig(apiConfigId: string): Promise<AliExpressClient> {
     const cfg = await prisma.apiConfig.findUnique({ where: { id: apiConfigId } });
     if (!cfg) {
@@ -260,7 +288,8 @@ export class ProductService {
     }
     const appSecret = cfg.appSecret ? decrypt(cfg.appSecret) : "";
     const appKey = cfg.appKey;
-    return new AliExpressClient({ appKey, appSecret, accessToken: null });
+    const accessToken = cfg.accessToken ? decrypt(cfg.accessToken) : null;
+    return new AliExpressClient({ appKey, appSecret, accessToken });
   }
 
   private async fetchPageWithRetry(

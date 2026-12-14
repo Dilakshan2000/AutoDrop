@@ -37,24 +37,36 @@ export function ApiSettingsPage() {
     useAliExpressAuthorizeUrl();
 
   const [form, setForm] = React.useState({
-    appKey: config?.appKey ?? "",
+    appKey: "",
     appSecret: "",
   });
+  const [formInitialized, setFormInitialized] = React.useState(false);
 
   // The backend returns the authoritative redirect URI. Fall back to the API
   // base (which already ends in /api) rather than the frontend origin.
   const redirectUri =
     (config as any)?.redirectUri ?? `${API_BASE}/auth/aliexpress/callback`;
 
-  // Keep the form in sync once the saved config loads.
+  // Initialize form once config loads
   React.useEffect(() => {
-    if (config?.appKey) {
+    if (!configPending && !formInitialized) {
+      setForm({
+        appKey: config?.appKey ?? "",
+        appSecret: "",
+      });
+      setFormInitialized(true);
+    }
+  }, [config, configPending, formInitialized]);
+
+  // Keep the form in sync if config changes (e.g., after OAuth callback)
+  React.useEffect(() => {
+    if (formInitialized && config?.appKey) {
       setForm((prev) => ({
         ...prev,
         appKey: prev.appKey || config.appKey || "",
       }));
     }
-  }, [config?.appKey]);
+  }, [config?.appKey, formInitialized]);
 
   // Handle the OAuth callback redirect (?connected=1 / ?connect_error=...).
   React.useEffect(() => {
@@ -103,6 +115,50 @@ export function ApiSettingsPage() {
     );
   };
 
+  // Save credentials (optionally with appSecret) - does NOT redirect to AliExpress
+  const handleSaveOnly = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const appKey = form.appKey.trim();
+    const appSecret = form.appSecret.trim();
+    if (!appKey) {
+      toast({
+        title: "App Key required",
+        description: "Enter your App Key first.",
+        variant: "destructive",
+      });
+      return;
+    }
+    // Only require appSecret if we don't already have one saved
+    if (!appSecret && !config?.appSecretSet) {
+      toast({
+        title: "App Secret required",
+        description: "Enter your App Secret for initial setup.",
+        variant: "destructive",
+      });
+      return;
+    }
+    try {
+      // Only include appSecret in request if user provided a new one
+      const payload: { appKey: string; appSecret?: string } = { appKey };
+      if (appSecret) {
+        payload.appSecret = appSecret;
+      }
+      await saveConfigAsync(payload);
+      toast({
+        title: "Saved",
+        description: "Credentials saved successfully.",
+      });
+      // Clear appSecret from form after successful save
+      setForm((prev) => ({ ...prev, appSecret: "" }));
+    } catch (err) {
+      toast({
+        title: "Save failed",
+        description: extractErrorMessage(err),
+        variant: "destructive",
+      });
+    }
+  };
+
   // One button: save the key (and secret, if typed) then go straight to AliExpress.
   const handleSaveAndAuthorize = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -125,13 +181,16 @@ export function ApiSettingsPage() {
       return;
     }
     try {
+      // Only include appSecret in request if user provided a new one
+      const payload: { appKey: string; appSecret?: string } = { appKey };
       if (appSecret) {
-        await saveConfigAsync({ appKey, appSecret });
-        toast({
-          title: "Saved",
-          description: "Credentials saved. Redirecting to AliExpress...",
-        });
+        payload.appSecret = appSecret;
       }
+      await saveConfigAsync(payload);
+      toast({
+        title: "Saved",
+        description: "Credentials saved. Redirecting to AliExpress...",
+      });
       await authorize(appKey);
     } catch (err) {
       toast({
@@ -208,7 +267,7 @@ export function ApiSettingsPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className='space-y-4'>
-              <form onSubmit={handleSaveAndAuthorize} className='space-y-4'>
+              <form className='space-y-4'>
                 <div className='space-y-2'>
                   <Label htmlFor='appKey'>App Key</Label>
                   <Input
@@ -219,6 +278,7 @@ export function ApiSettingsPage() {
                     }
                     placeholder='your_app_key'
                     autoComplete='off'
+                    disabled={configPending}
                   />
                 </div>
 
@@ -232,32 +292,51 @@ export function ApiSettingsPage() {
                       setForm({ ...form, appSecret: e.target.value })
                     }
                     placeholder={
-                      config?.appSecretSet ?
-                        "Saved — leave blank to keep it"
+                      config?.appSecretSet
+                        ? "Saved — leave blank to keep it"
                       : "your_app_secret"
                     }
                     autoComplete='off'
+                    disabled={configPending}
                   />
                   <p className='text-xs text-muted-foreground'>
                     Encrypted using AES-256-GCM at rest.
                   </p>
                 </div>
 
-                <Button
-                  type='submit'
-                  disabled={saving || gettingUrl || !form.appKey}
-                  className='w-full'>
-                  {saving || gettingUrl ?
-                    <>
-                      <RefreshCw className='h-4 w-4 mr-2 animate-spin' />{" "}
-                      Connecting...
-                    </>
-                  : <>
-                      <Link className='h-4 w-4 mr-2' /> Save &amp; Connect to
-                      AliExpress
-                    </>
-                  }
-                </Button>
+                <div className='flex gap-3 pt-2'>
+                  <Button
+                    type='button'
+                    onClick={handleSaveOnly}
+                    disabled={saving || configPending || !form.appKey || (!form.appSecret && !config?.appSecretSet)}
+                    className='flex-1'>
+                    {saving ?
+                      <>
+                        <RefreshCw className='h-4 w-4 mr-2 animate-spin' />{" "}
+                        Saving...
+                      </>
+                    : <>
+                        <ShieldCheck className='h-4 w-4 mr-2' /> Save Credentials
+                      </>
+                    }
+                  </Button>
+                  <Button
+                    type='button'
+                    onClick={handleSaveAndAuthorize}
+                    disabled={gettingUrl || configPending || !form.appKey || (!form.appSecret && !config?.appSecretSet)}
+                    className='flex-1'>
+                    {gettingUrl ?
+                      <>
+                        <RefreshCw className='h-4 w-4 mr-2 animate-spin' />{" "}
+                        Connecting...
+                      </>
+                    : <>
+                        <Link className='h-4 w-4 mr-2' /> Save &amp; Connect to
+                        AliExpress
+                      </>
+                    }
+                  </Button>
+                </div>
               </form>
             </CardContent>
           </Card>
@@ -301,8 +380,9 @@ export function ApiSettingsPage() {
             <CardContent className='space-y-4'>
               <ol className='text-xs text-muted-foreground space-y-1 list-decimal list-inside'>
                 <li>Enter your App Key and App Secret</li>
-                <li>Click "Save &amp; Connect to AliExpress"</li>
-                <li>Log in and approve access</li>
+                <li>Click "Save Credentials" to store them securely</li>
+                <li>Click "Save &amp; Connect to AliExpress" to authorize</li>
+                <li>Log in and approve access on AliExpress</li>
                 <li>You return here and the status turns green</li>
               </ol>
               <div className='bg-muted/50 rounded border p-3'>

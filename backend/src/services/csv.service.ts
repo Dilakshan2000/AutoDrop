@@ -60,7 +60,8 @@ export function productsToCsv(products: any[], columns: string[] = CSV_COLUMNS.m
       .join(",")
   );
 
-  return [header, ...rows].join("\r\n");
+  // Prepend UTF-8 BOM for Excel compatibility
+  return "\uFEFF" + [header, ...rows].join("\r\n");
 }
 
 export function generateFilename(prefix = "aliexpress_products"): string {

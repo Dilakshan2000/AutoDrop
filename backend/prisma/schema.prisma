@@ -82,7 +82,7 @@ model ApiConfig {
 
 model Product {
   id              String   @id()
-  productId       String   @unique // AliExpress product ID (external identifier)
+  productId       String   // AliExpress product ID (external identifier)
   productTitle    String?
   productUrl      String?
   productImage    String?
@@ -110,6 +110,7 @@ model Product {
   importedBy      User?       @relation(fields: [importedById], references: [id])
   importJob       ImportJob?  @relation(fields: [importJobId], references: [id], onDelete: SetNull)
 
+  @@unique([productId, importedById])
   @@index([productId])
   @@index([categoryId])
   @@index([importedAt])
