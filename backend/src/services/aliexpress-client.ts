@@ -282,73 +282,224 @@ export class AliExpressClient {
     }
   }
 
+  /**
+   * Refresh an expired access token using the AliExpress IOP OAuth 2.0 token endpoint.
+   *
+   * IOP uses standard OAuth 2.0 refresh flow:
+   *   POST https://api-sg.aliexpress.com/oauth/token
+   *   grant_type=refresh_token
+   *   refresh_token=<refresh_token>
+   *   client_id=<app_key>
+   *   client_secret=<app_secret>
+   */
   private async refreshTokenFlow(refreshToken: string): Promise<any> {
-    const params: Record<string, string> = {
-      app_key: this.appKey,
-      method: "auth.token.refresh",
-      sign_method: "sha256",
-      timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+    const tokenUrl = `${env.ALIEXPRESS_OAUTH_BASE}/token`;
+
+    const params = new URLSearchParams({
+      grant_type: "refresh_token",
       refresh_token: refreshToken,
-      v: "2.0",
-      format: "json",
-    };
-    params.sign = this.sign(params);
-    const url = `${this.baseUrl}?method=auth.token.refresh`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
-      body: new URLSearchParams(params).toString(),
+      client_id: this.appKey,
+      client_secret: this.appSecret,
     });
-    const data: any = await res.json();
-    if (data.error_response) throw new Error(data.error_response.sub_msg || "refresh failed");
-    return data.auth_token_refresh_response || data;
+
+    const res = await fetch(tokenUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
+        Accept: "application/json",
+      },
+      body: params.toString(),
+    });
+
+    // Read response body safely as text first
+    const text = await res.text();
+
+    // Handle non-2xx responses
+    if (!res.ok) {
+      let errorMsg = `HTTP ${res.status}: ${res.statusText}`;
+      try {
+        const errorData = JSON.parse(text);
+        if (errorData.error_description) {
+          errorMsg = errorData.error_description;
+        } else if (errorData.error) {
+          errorMsg = errorData.error;
+        } else if (errorData.message) {
+          errorMsg = errorData.message;
+        }
+      } catch {
+        if (text) errorMsg = text.slice(0, 500);
+      }
+      const apiErr = new AliExpressApiError(errorMsg);
+      apiErr.status = res.status;
+      throw apiErr;
+    }
+
+    // Handle empty response
+    if (!text || text.trim() === "") {
+      throw new AliExpressApiError("Empty response from token refresh endpoint");
+    }
+
+    // Parse JSON response
+    let data: any;
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      throw new AliExpressApiError(
+        `Malformed JSON response from token refresh endpoint: ${text.slice(0, 200)}`
+      );
+    }
+
+    // Check for OAuth error response
+    if (data.error) {
+      const errorMsg = data.error_description || data.error || "Token refresh failed";
+      const apiErr = new AliExpressApiError(errorMsg);
+      apiErr.code = data.error;
+      throw apiErr;
+    }
+
+    // Successful response should contain access_token
+    if (!data.access_token) {
+      throw new AliExpressApiError(
+        `Token refresh response missing access_token: ${JSON.stringify(data).slice(0, 200)}`
+      );
+    }
+
+    return {
+      access_token: data.access_token,
+      refresh_token: data.refresh_token,
+      expires_in: data.expires_in,
+      refresh_expires_in: data.refresh_expires_in,
+      token_type: data.token_type,
+      scope: data.scope,
+    };
   }
 
   /**
    * Exchange the OAuth authorization `code` (received on the callback URL)
-   * for an access token. Sends a signed server-to-server request.
+   * for an access token using the AliExpress IOP (International Open Platform)
+   * OAuth 2.0 token endpoint.
+   *
+   * IOP uses standard OAuth 2.0 (not TOP signed requests):
+   *   POST https://api-sg.aliexpress.com/oauth/token
+   *   grant_type=authorization_code
+   *   code=<authorization_code>
+   *   redirect_uri=<redirect_uri>
+   *   client_id=<app_key>
+   *   client_secret=<app_secret>
    */
   async exchangeCodeForToken(code: string, redirectUri: string): Promise<any> {
-    const errors: string[] = [];
+    const tokenUrl = `${env.ALIEXPRESS_OAUTH_BASE}/token`;
 
-    // Primary: TOP-style signed system method on /sync.
-    try {
-      const data = await this.request("aliexpress.system.oauth.token", {
-        code,
-        redirect_uri: redirectUri,
-      });
-      const resp = data?.aliexpress_system_oauth_token_response ?? data;
-      if (resp?.access_token) return resp;
-      if (resp?.error_response || resp?.code) {
-        errors.push(JSON.stringify(resp).slice(0, 200));
+    const params = new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri,
+      client_id: this.appKey,
+      client_secret: this.appSecret,
+    });
+
+    let lastError: any = null;
+    for (let attempt = 0; attempt <= 2; attempt++) {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 30000);
+
+        const res = await fetch(tokenUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
+            Accept: "application/json",
+          },
+          body: params.toString(),
+          signal: controller.signal,
+        });
+
+        clearTimeout(timeoutId);
+
+        // Read response body safely as text first
+        const text = await res.text();
+
+        // Handle non-2xx responses
+        if (!res.ok) {
+          // Try to parse error response
+          let errorMsg = `HTTP ${res.status}: ${res.statusText}`;
+          try {
+            const errorData = JSON.parse(text);
+            if (errorData.error_description) {
+              errorMsg = errorData.error_description;
+            } else if (errorData.error) {
+              errorMsg = errorData.error;
+            } else if (errorData.message) {
+              errorMsg = errorData.message;
+            }
+          } catch {
+            // If not JSON, use text (truncated)
+            if (text) errorMsg = text.slice(0, 500);
+          }
+          const apiErr = new AliExpressApiError(errorMsg);
+          apiErr.status = res.status;
+          throw apiErr;
+        }
+
+        // Handle empty response
+        if (!text || text.trim() === "") {
+          throw new AliExpressApiError("Empty response from token endpoint");
+        }
+
+        // Parse JSON response
+        let data: any;
+        try {
+          data = JSON.parse(text);
+        } catch (e) {
+          throw new AliExpressApiError(
+            `Malformed JSON response from token endpoint: ${text.slice(0, 200)}`
+          );
+        }
+
+        // Check for OAuth error response (standard OAuth 2.0 error format)
+        if (data.error) {
+          const errorMsg = data.error_description || data.error || "Token exchange failed";
+          const apiErr = new AliExpressApiError(errorMsg);
+          apiErr.code = data.error;
+          throw apiErr;
+        }
+
+        // Successful response should contain access_token
+        if (!data.access_token) {
+          throw new AliExpressApiError(
+            `Token response missing access_token: ${JSON.stringify(data).slice(0, 200)}`
+          );
+        }
+
+        // Normalize response to match expected format
+        return {
+          access_token: data.access_token,
+          refresh_token: data.refresh_token,
+          expires_in: data.expires_in,
+          refresh_expires_in: data.refresh_expires_in,
+          token_type: data.token_type,
+          scope: data.scope,
+        };
+      } catch (err: any) {
+        lastError = err;
+        // Don't retry on auth errors or client errors (4xx)
+        if (err instanceof AliExpressApiError && err.status && err.status >= 400 && err.status < 500) {
+          throw err;
+        }
+        if (err.name === "AbortError") {
+          // timeout - retry
+          continue;
+        }
+        // Network/transient errors - retry with backoff
+        if (attempt < 2) {
+          const backoffMs = Math.min(1000 * 2 ** attempt, 10000);
+          await new Promise((r) => setTimeout(r, backoffMs));
+          continue;
+        }
+        throw err;
       }
-    } catch (err: any) {
-      errors.push(err?.message ?? String(err));
     }
-
-    // Fallback: REST /auth/token/create with signed params.
-    try {
-      const params: Record<string, string> = this.buildCommonParams("auth.token.create");
-      params.code = code;
-      params.redirect_uri = redirectUri;
-      params.sign = this.sign(params);
-      const restBase = this.baseUrl.replace(/\/sync$/, "");
-      const res = await fetch(`${restBase}/auth/token/create`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
-        },
-        body: new URLSearchParams(params).toString(),
-      });
-      const data: any = await res.json();
-      const resp = data?.auth_token_create_response ?? data;
-      if (resp?.access_token) return resp;
-      errors.push(JSON.stringify(data).slice(0, 200));
-    } catch (err: any) {
-      errors.push(err?.message ?? String(err));
-    }
-
-    throw new Error(`Token exchange failed: ${errors.join(" | ")}`);
+    throw lastError;
   }
 
   /* ------------------------------------------------------------------ */
