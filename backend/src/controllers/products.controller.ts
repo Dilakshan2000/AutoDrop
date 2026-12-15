@@ -35,6 +35,8 @@ export async function searchProducts(req: Request, res: Response) {
     pageSize,
     pageIndex,
     sort,
+    excludeKeywords,
+    strictMatch,
   } = req.body as any;
 
   const filters: any = {};
@@ -51,6 +53,7 @@ export async function searchProducts(req: Request, res: Response) {
   if (pageSize) filters.pageSize = Math.min(Number(pageSize), 100);
   if (pageIndex) filters.pageIndex = Math.max(Number(pageIndex), 1);
   if (sort) filters.sort = sort;
+  applyMatchOptions(filters, excludeKeywords, strictMatch);
 
   try {
     const result = await productService.searchProducts(
@@ -70,6 +73,21 @@ export async function searchProducts(req: Request, res: Response) {
     });
     return res.status(500).json({ error: err.message });
   }
+}
+
+function applyMatchOptions(
+  filters: any,
+  excludeKeywords: unknown,
+  strictMatch: unknown,
+) {
+  const list =
+    Array.isArray(excludeKeywords) ? excludeKeywords
+    : typeof excludeKeywords === "string" ? excludeKeywords.split(",")
+    : [];
+  const cleaned = list.map((w) => String(w).trim()).filter(Boolean);
+  if (cleaned.length) filters.excludeKeywords = cleaned;
+  if (strictMatch === false || strictMatch === "false")
+    filters.strictMatch = false;
 }
 
 export async function importProducts(req: Request, res: Response) {
@@ -92,6 +110,9 @@ export async function importProducts(req: Request, res: Response) {
     destinationCountry,
     currency,
     requestedCount = 100,
+    sort,
+    excludeKeywords,
+    strictMatch,
   } = req.body as any;
 
   const filters: any = {};
@@ -105,6 +126,8 @@ export async function importProducts(req: Request, res: Response) {
   if (minOrders != null) filters.minOrders = Number(minOrders);
   if (destinationCountry) filters.destinationCountry = destinationCountry;
   if (currency) filters.currency = currency;
+  if (sort) filters.sort = sort;
+  applyMatchOptions(filters, excludeKeywords, strictMatch);
 
   const count = Math.min(Math.max(Number(requestedCount) || 20, 1), 100);
 

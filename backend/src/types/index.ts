@@ -43,6 +43,10 @@ export type ProductSearchFilters = {
   pageSize?: number;
   pageIndex?: number;
   sort?: string;
+  /** words that must NOT appear in the title (e.g. ["watch"]) */
+  excludeKeywords?: string[];
+  /** false = only the main noun of the keyword must match (default true = strict) */
+  strictMatch?: boolean;
 };
 
 export type PaginatedSearchResult = {

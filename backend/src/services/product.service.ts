@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { prisma } from "../lib/prisma";
 import { AliExpressClient } from "./aliexpress-client";
 import { createSystemLog } from "./logging";
+import { buildRelevanceMatcher } from "./relevance";
 import { decrypt } from "../lib/encryption";
 import {
   AliExpressProduct,
@@ -120,12 +121,23 @@ export class ProductService {
     let processed = 0; // products that passed the filters
     let cancelled = false;
     let emptyReason: string | null = null;
-    const dropped = { shipping: 0, rating: 0, price: 0, orders: 0 };
+    const dropped = {
+      relevance: 0,
+      shipping: 0,
+      rating: 0,
+      price: 0,
+      orders: 0,
+    };
 
-    // Fetch full pages: filters can drop many items, so allow extra pages.
-    const pageSize = Math.min(50, Math.max(requestedCount, 10));
-    const maxPages = Math.min(Math.ceil(requestedCount / pageSize) + 8, 20);
+    // Big pages = fewer API calls. Relevance + filters drop many rows, so allow extra pages.
+    const pageSize = Math.min(50, Math.max(requestedCount * 3, 20));
+    const maxPages = Math.min(
+      Math.ceil((requestedCount * 3) / pageSize) + 6,
+      15,
+    );
     let pageIndex = 1;
+    let irrelevantStreak = 0;
+    let stoppedEarly = false;
     const seenIds = new Set<string>();
 
     const report = (): ImportProgress => ({
@@ -156,11 +168,12 @@ export class ProductService {
           break;
         }
 
+        // Default sort = AliExpress "best match". Sorting by orders pushes popular but
+        // unrelated products (e.g. smart watches for "phone case") to the top.
         const page = (await this.fetchPageWithRetry(client, apiConfigId, {
           ...filters,
           pageSize,
           pageIndex,
-          sort: "salesDesc",
         })) as PaginatedSearchResult & { debug?: string };
 
         if (!page.products || page.products.length === 0) {
@@ -186,53 +199,64 @@ export class ProductService {
 
         retrieved += page.products.length;
 
-        // Local filters (shipping, rating, price, orders) with per-filter stats
-        const { kept, dropped: d } = this.filterWithStats(
-          page.products,
-          filters,
-        );
+        const {
+          kept,
+          relevantCount,
+          dropped: d,
+        } = this.filterWithStats(page.products, filters);
+        dropped.relevance += d.relevance;
         dropped.shipping += d.shipping;
         dropped.rating += d.rating;
         dropped.price += d.price;
         dropped.orders += d.orders;
 
+        // In-batch + DB dedup using ONE query for the whole page
+        const fresh: AliExpressProduct[] = [];
+        const pageIds: string[] = [];
         for (const product of kept) {
-          if (imported >= requestedCount) break;
           if (!product.productId) continue;
-
-          processed++;
-
-          // Dedup within this import batch
           if (seenIds.has(product.productId)) {
             duplicates++;
             continue;
           }
           seenIds.add(product.productId);
+          pageIds.push(product.productId);
+          fresh.push(product);
+        }
 
-          // Dedup against database - SCOPED BY USER
-          const existing = await prisma.product.findFirst({
-            where: { productId: product.productId, importedById: userId },
-          });
-          if (existing) {
-            await this.updateProductIfChanged(existing.id, product);
+        const existingRows =
+          pageIds.length ?
+            await prisma.product.findMany({
+              where: { importedById: userId, productId: { in: pageIds } },
+              select: { id: true, productId: true },
+            })
+          : [];
+        const existingMap = new Map(
+          existingRows.map((r) => [r.productId, r.id]),
+        );
+
+        const toInsert: AliExpressProduct[] = [];
+        for (const product of fresh) {
+          processed++;
+          const existingId = existingMap.get(product.productId);
+          if (existingId) {
+            await this.updateProductIfChanged(existingId, product);
             duplicates++;
-            continue;
+          } else if (imported + toInsert.length < requestedCount) {
+            toInsert.push(product);
           }
+        }
 
-          try {
-            await this.createProduct(product, userId, jobId);
-            imported++;
-          } catch (err) {
-            failed++;
-            await createSystemLog({
-              userId,
-              apiConfigId,
-              level: LogLevel.ERROR,
-              message: `Failed to import product ${product.productId}`,
-              source: "import-job",
-              meta: { error: String(err) },
-            });
-          }
+        if (toInsert.length) {
+          const result = await this.insertProducts(
+            toInsert,
+            userId,
+            jobId,
+            apiConfigId,
+          );
+          imported += result.inserted;
+          failed += result.failed;
+          duplicates += result.skipped;
         }
 
         try {
@@ -242,10 +266,17 @@ export class ProductService {
         }
         pageIndex++;
 
+        // Results get worse the deeper you go: stop once 2 whole pages had nothing on-topic.
+        irrelevantStreak = relevantCount === 0 ? irrelevantStreak + 1 : 0;
+        if (irrelevantStreak >= 2) {
+          stoppedEarly = true;
+          break;
+        }
+
         if (!page.hasMore) break;
 
         // Respect rate limit between pages
-        await this.sleep(400);
+        await this.sleep(300);
       }
     } catch (err: any) {
       await createSystemLog({
@@ -266,12 +297,17 @@ export class ProductService {
         note = emptyReason ?? "AliExpress returned no products.";
       } else if (processed === 0) {
         const parts = [
+          dropped.relevance ?
+            `${dropped.relevance} not matching "${filters.keyword}"`
+          : "",
           dropped.shipping ? `${dropped.shipping} by shipping type` : "",
           dropped.rating ? `${dropped.rating} by rating` : "",
           dropped.price ? `${dropped.price} by price` : "",
           dropped.orders ? `${dropped.orders} by orders` : "",
         ].filter(Boolean);
         note = `AliExpress returned ${retrieved} products but all were removed by your filters (${parts.join(", ")}). Loosen the filters and try again.`;
+      } else if (imported > 0 && stoppedEarly) {
+        note = `Imported ${imported} matching products. AliExpress stopped returning results relevant to "${filters.keyword}".`;
       } else if (imported === 0 && failed === 0) {
         note = `All ${duplicates} matching products were already imported earlier.`;
       } else if (failed > 0) {
@@ -296,6 +332,7 @@ export class ProductService {
         retrieved,
         processed,
         dropped,
+        stoppedEarly,
         note: note ?? null,
       },
     });
@@ -333,17 +370,37 @@ export class ProductService {
     filters: ProductSearchFilters,
   ): {
     kept: AliExpressProduct[];
+    relevantCount: number;
     dropped: {
+      relevance: number;
       shipping: number;
       rating: number;
       price: number;
       orders: number;
     };
   } {
-    const dropped = { shipping: 0, rating: 0, price: 0, orders: 0 };
+    const dropped = {
+      relevance: 0,
+      shipping: 0,
+      rating: 0,
+      price: 0,
+      orders: 0,
+    };
     const kept: AliExpressProduct[] = [];
+    let relevantCount = 0;
+    const isRelevant = buildRelevanceMatcher(filters.keyword, {
+      strict: filters.strictMatch,
+      excludeKeywords: filters.excludeKeywords,
+    });
 
     for (const p of products) {
+      // 1) keyword relevance first: AliExpress search is fuzzy
+      if (!isRelevant(p.productTitle).ok) {
+        dropped.relevance++;
+        continue;
+      }
+      relevantCount++;
+
       if (filters.shippingType && filters.shippingType !== "any") {
         const unknown =
           p.shippingPrice == null && !p.shippingType && !p.shippingMethod;
@@ -382,7 +439,7 @@ export class ProductService {
       }
       kept.push(p);
     }
-    return { kept, dropped };
+    return { kept, relevantCount, dropped };
   }
 
   private async getClientForConfig(
@@ -459,43 +516,83 @@ export class ProductService {
     return Math.round(n * mult) || 0;
   }
 
-  private async createProduct(
+  private buildProductData(
     product: AliExpressProduct,
     userId: string,
     jobId?: string,
   ) {
-    return await prisma.product.create({
-      data: {
-        id: crypto.randomUUID(),
-        productId: product.productId,
-        productTitle: product.productTitle,
-        productUrl: product.productUrl,
-        productImage: product.productImage,
-        categoryId: product.categoryId,
-        categoryName: product.categoryName,
-        supplierPrice:
-          product.supplierPrice != null ? product.supplierPrice : null,
-        shippingPrice:
-          product.shippingPrice != null ? product.shippingPrice : null,
-        totalCost: product.totalCost != null ? product.totalCost : null,
-        currency: product.currency ?? undefined,
-        productRating:
-          product.productRating != null ? product.productRating : null,
-        ordersCount: product.ordersCount ?? undefined,
-        shippingType: product.shippingType,
-        shippingMethod: product.shippingMethod,
-        destinationCountry: product.destinationCountry,
-        estimatedDelivery: product.estimatedDelivery,
-        availableStock:
-          product.availableStock != null ? product.availableStock : null,
-        // variants/specifications are String (TEXT) columns -> store as JSON text.
-        variants: this.toJsonText(product.variants),
-        specifications: this.toJsonText(product.specifications),
-        productDescription: product.productDescription,
-        importedById: userId,
-        importJobId: jobId,
-      },
-    });
+    return {
+      id: crypto.randomUUID(),
+      productId: product.productId,
+      productTitle: product.productTitle,
+      productUrl: product.productUrl,
+      productImage: product.productImage,
+      categoryId: product.categoryId,
+      categoryName: product.categoryName,
+      supplierPrice:
+        product.supplierPrice != null ? product.supplierPrice : null,
+      shippingPrice:
+        product.shippingPrice != null ? product.shippingPrice : null,
+      totalCost: product.totalCost != null ? product.totalCost : null,
+      currency: product.currency ?? undefined,
+      productRating:
+        product.productRating != null ? product.productRating : null,
+      ordersCount: product.ordersCount ?? undefined,
+      shippingType: product.shippingType,
+      shippingMethod: product.shippingMethod,
+      destinationCountry: product.destinationCountry,
+      estimatedDelivery: product.estimatedDelivery,
+      availableStock:
+        product.availableStock != null ? product.availableStock : null,
+      // variants/specifications are String (TEXT) columns -> store as JSON text.
+      variants: this.toJsonText(product.variants),
+      specifications: this.toJsonText(product.specifications),
+      productDescription: product.productDescription,
+      importedById: userId,
+      importJobId: jobId,
+    };
+  }
+
+  /** One bulk INSERT per page; falls back to row-by-row so one bad row never loses the rest. */
+  private async insertProducts(
+    products: AliExpressProduct[],
+    userId: string,
+    jobId: string,
+    apiConfigId: string,
+  ): Promise<{ inserted: number; failed: number; skipped: number }> {
+    try {
+      const res = await prisma.product.createMany({
+        data: products.map((p) => this.buildProductData(p, userId, jobId)),
+        skipDuplicates: true,
+      });
+      return {
+        inserted: res.count,
+        failed: 0,
+        skipped: products.length - res.count,
+      };
+    } catch (bulkErr) {
+      let inserted = 0;
+      let failed = 0;
+      for (const p of products) {
+        try {
+          await prisma.product.create({
+            data: this.buildProductData(p, userId, jobId),
+          });
+          inserted++;
+        } catch (err) {
+          failed++;
+          await createSystemLog({
+            userId,
+            apiConfigId,
+            level: LogLevel.ERROR,
+            message: `Failed to import product ${p.productId}`,
+            source: "import-job",
+            meta: { error: String(err) },
+          });
+        }
+      }
+      return { inserted, failed, skipped: 0 };
+    }
   }
 
   private async updateProductIfChanged(
