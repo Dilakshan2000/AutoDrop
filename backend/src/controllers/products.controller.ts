@@ -10,6 +10,7 @@ import {
   productsToCsv,
   generateFilename,
   createExportLog,
+  splitExportable,
 } from "../services/csv.service";
 
 const productService = new ProductService();
@@ -463,9 +464,17 @@ export async function exportProducts(req: Request, res: Response) {
   if (!products.length)
     return res.status(404).json({ error: "No products to export" });
 
+  // The eBay uploader extension rejects CSVs that contain PNG image links
+  const { rows, skipped } = splitExportable(products);
+  if (!rows.length) {
+    return res.status(404).json({
+      error: `No exportable products: all ${skipped} selected product(s) have a non-JPG image.`,
+    });
+  }
+
   const selectedColumns = sanitizeColumns(columns);
 
-  const csv = productsToCsv(products, selectedColumns);
+  const csv = productsToCsv(rows, selectedColumns);
   const filename = generateFilename();
 
   // Save export log
@@ -473,12 +482,13 @@ export async function exportProducts(req: Request, res: Response) {
     userId,
     importJobId: singleJobId,
     filename,
-    productCount: products.length,
+    productCount: rows.length,
     filePath: "", // In production, store file and record path
   });
 
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  res.setHeader("X-Skipped-Products", String(skipped));
   return res.send(csv);
 }
 
@@ -491,19 +501,21 @@ export async function previewExport(req: Request, res: Response) {
   if (built.error) return res.status(400).json({ error: built.error });
   const where = built.where;
 
-  const products = await prisma.product.findMany({
+  const all = await prisma.product.findMany({
     where,
     orderBy: { importedAt: "desc" },
-    take: 10, // Preview first 10
   });
+  // Same rule as the real export: products with a non-JPG image are left out
+  const { rows, skipped } = splitExportable(all);
 
   const selectedColumns = sanitizeColumns(columns);
 
-  const csv = productsToCsv(products, selectedColumns);
+  const csv = productsToCsv(rows.slice(0, 10), selectedColumns); // preview first 10
   return res.json({
     preview: csv,
     columns: selectedColumns,
-    totalProducts: await prisma.product.count({ where }),
+    totalProducts: rows.length,
+    skipped,
   });
 }
 

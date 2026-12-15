@@ -53,6 +53,7 @@ export function CSVExportsPage() {
   );
   const [preview, setPreview] = React.useState<string | null>(null);
   const [totalProducts, setTotalProducts] = React.useState(0);
+  const [skippedProducts, setSkippedProducts] = React.useState(0);
   const [isPreviewing, setIsPreviewing] = React.useState(false);
   const [isExporting, setIsExporting] = React.useState(false);
 
@@ -83,6 +84,7 @@ export function CSVExportsPage() {
   const clearPreview = () => {
     setPreview(null);
     setTotalProducts(0);
+    setSkippedProducts(0);
   };
 
   const toggleJob = (id: string) => {
@@ -140,6 +142,7 @@ export function CSVExportsPage() {
         onSuccess: (data) => {
           setPreview(data.preview);
           setTotalProducts(data.totalProducts);
+          setSkippedProducts(data.skipped ?? 0);
           setIsPreviewing(false);
         },
         onError: (err) => {
@@ -369,6 +372,8 @@ export function CSVExportsPage() {
             <CardFooter className='border-t flex items-center justify-between'>
               <span className='text-xs text-muted-foreground'>
                 {totalProducts} total products will be exported
+                {skippedProducts > 0 &&
+                  ` · ${skippedProducts} skipped (image is not JPG)`}
               </span>
               <div className='flex items-center gap-2'>
                 <Button variant='outline' size='sm' onClick={() => {}}>

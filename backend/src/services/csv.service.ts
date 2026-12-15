@@ -53,6 +53,26 @@ function columnValue(p: any, key: string): string {
   }
 }
 
+/**
+ * The eBay uploader extension only opens CSVs whose product images are JPG.
+ * A single .png image link makes the whole file fail, so such products are
+ * left out of the export. Products with no image at all are kept.
+ */
+export function hasJpgImage(url?: string | null): boolean {
+  const clean = String(url ?? "")
+    .trim()
+    .split("?")[0];
+  if (!clean) return true;
+  return /\.jpe?g$/i.test(clean);
+}
+
+export function splitExportable<T extends { productImage?: string | null }>(
+  products: T[],
+): { rows: T[]; skipped: number } {
+  const rows = products.filter((p) => hasJpgImage(p.productImage));
+  return { rows, skipped: products.length - rows.length };
+}
+
 export function escapeCsv(value: any): string {
   if (value === null || value === undefined) return "";
   let str = String(value);

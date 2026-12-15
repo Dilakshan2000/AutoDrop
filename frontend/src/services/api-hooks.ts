@@ -467,6 +467,8 @@ export type ExportPreviewResponse = {
   preview: string;
   columns: string[];
   totalProducts: number;
+  /** products left out because their image is not a JPG */
+  skipped?: number;
 };
 
 export function usePreviewExport() {
