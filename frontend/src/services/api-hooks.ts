@@ -267,6 +267,68 @@ export function useImportJobs(limit = 20, offset = 0) {
       });
       return data;
     },
+    // keep the history table live while an import is running
+    refetchInterval: (query) =>
+      (
+        query.state.data?.jobs?.some((j) =>
+          ACTIVE_JOB_STATUSES.includes(j.status),
+        )
+      ) ?
+        2000
+      : false,
+  });
+}
+
+export const ACTIVE_JOB_STATUSES = ["PENDING", "RUNNING"];
+
+/**
+ * Real-time progress of ONE import job: polls the lightweight endpoint every second
+ * while the job is PENDING/RUNNING, and stops by itself once it has finished.
+ */
+export function useImportJobProgress(id: string | null) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: ["products", "import-progress", id],
+    enabled: Boolean(id),
+    queryFn: async () => {
+      const { data } = await api.get<ImportJobSummary>(`/products/jobs/${id}`, {
+        params: { lite: 1 },
+      });
+      if (!ACTIVE_JOB_STATUSES.includes(data.status)) {
+        // finished: refresh history, product lists and dashboard once
+        qc.invalidateQueries({ queryKey: ["products"] });
+        qc.invalidateQueries({ queryKey: ["dashboard"] });
+      }
+      return data;
+    },
+    refetchInterval: (query) =>
+      (
+        !query.state.data ||
+        ACTIVE_JOB_STATUSES.includes(query.state.data.status)
+      ) ?
+        1000
+      : false,
+    refetchIntervalInBackground: true,
+    staleTime: 0,
+  });
+}
+
+export function useRemoveDuplicates() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (dryRun: boolean) => {
+      const { data } = await api.post<{ duplicates: number; deleted: number }>(
+        "/products/dedupe",
+        { dryRun },
+      );
+      return data;
+    },
+    onSuccess: (_d, dryRun) => {
+      if (!dryRun) {
+        qc.invalidateQueries({ queryKey: ["products"] });
+        qc.invalidateQueries({ queryKey: ["dashboard"] });
+      }
+    },
   });
 }
 

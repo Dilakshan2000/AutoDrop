@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import crypto from "crypto";
+import { findDuplicateIds } from "../services/dedupe";
 import { ProductService } from "../services/product.service";
 import { createSystemLog } from "../services/logging";
 import { prisma } from "../lib/prisma";
@@ -90,6 +91,10 @@ function applyMatchOptions(
     filters.strictMatch = false;
 }
 
+// One running import per user: two parallel imports of the same keyword are the
+// main source of duplicate rows. Checked + set synchronously, so it cannot race.
+const runningImportUsers = new Set<string>();
+
 export async function importProducts(req: Request, res: Response) {
   const userId = (req as any).user?.id;
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
@@ -131,21 +136,41 @@ export async function importProducts(req: Request, res: Response) {
 
   const count = Math.min(Math.max(Number(requestedCount) || 20, 1), 100);
 
+  if (runningImportUsers.has(userId)) {
+    const active = await prisma.importJob.findFirst({
+      where: { userId, status: { in: ["PENDING", "RUNNING"] } },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
+    return res.status(409).json({
+      error:
+        "An import is already running. Wait for it to finish or cancel it first.",
+      jobId: active?.id,
+    });
+  }
+  runningImportUsers.add(userId);
+
   // Create import job
-  const job = await prisma.importJob.create({
-    data: {
-      id: crypto.randomUUID(),
-      userId,
-      apiConfigId: config.id,
-      keyword: filters.keyword,
-      categoryId: filters.categoryId,
-      categoryName: filters.categoryName,
-      requestedCount: count,
-      // ImportJob.filters is a String column; Prisma rejects a raw object (500).
-      filters: JSON.stringify(filters),
-      status: "PENDING",
-    },
-  });
+  let job;
+  try {
+    job = await prisma.importJob.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId,
+        apiConfigId: config.id,
+        keyword: filters.keyword,
+        categoryId: filters.categoryId,
+        categoryName: filters.categoryName,
+        requestedCount: count,
+        // ImportJob.filters is a String column; Prisma rejects a raw object (500).
+        filters: JSON.stringify(filters),
+        status: "PENDING",
+      },
+    });
+  } catch (err) {
+    runningImportUsers.delete(userId);
+    throw err;
+  }
 
   // Kick off import in background (async)
   // In production, use a job queue (BullMQ/Redis). Here we run inline but async.
@@ -208,19 +233,23 @@ export async function importProducts(req: Request, res: Response) {
         })
         .catch((e) => console.error("Could not mark import job as failed:", e));
     }
-  })().catch((err) => {
-    // Background work must never become an unhandled rejection.
-    console.error("Import job background task failed:", err);
-  });
+  })()
+    .catch((err) => {
+      // Background work must never become an unhandled rejection.
+      console.error("Import job background task failed:", err);
+    })
+    .finally(() => runningImportUsers.delete(userId));
 }
 
 export async function getImportJob(req: Request, res: Response) {
   const userId = (req as any).user?.id;
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
   const { id } = req.params;
+  // ?lite=1 -> counters only (used for real-time progress polling)
+  const lite = req.query.lite === "1" || req.query.lite === "true";
   const job = await prisma.importJob.findFirst({
     where: { id, userId },
-    include: { products: true },
+    ...(lite ? {} : { include: { products: true } }),
   });
   if (!job) return res.status(404).json({ error: "Import job not found" });
   return res.json(job);
@@ -588,4 +617,33 @@ export async function getDashboardStats(req: Request, res: Response) {
       count: r._count.productRating,
     })),
   });
+}
+
+/**
+ * Remove duplicate products (same photo / same title under different item ids).
+ * The OLDEST copy is kept. POST body { dryRun: true } only counts them.
+ */
+export async function removeDuplicateProducts(req: Request, res: Response) {
+  const userId = (req as any).user?.id;
+  if (!userId) return res.status(401).json({ error: "Not authenticated" });
+  const { dryRun } = req.body as { dryRun?: boolean };
+
+  const rows = await prisma.product.findMany({
+    where: { importedById: userId },
+    orderBy: { importedAt: "asc" },
+    select: {
+      id: true,
+      productId: true,
+      productTitle: true,
+      productImage: true,
+    },
+  });
+  const dupes = findDuplicateIds(rows);
+  if (dryRun || dupes.length === 0)
+    return res.json({ duplicates: dupes.length, deleted: 0 });
+
+  const del = await prisma.product.deleteMany({
+    where: { id: { in: dupes }, importedById: userId },
+  });
+  return res.json({ duplicates: dupes.length, deleted: del.count });
 }

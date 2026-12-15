@@ -5,6 +5,7 @@ import {
   useProducts,
   useDeleteProduct,
   useDeleteProducts,
+  useRemoveDuplicates,
 } from "@/services/api-hooks";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardFooter } from "@/components/ui/card";
@@ -26,6 +27,7 @@ import {
   Trash2,
   ChevronLeft,
   ChevronRight,
+  Copy,
 } from "lucide-react";
 
 export function ImportedProductsPage() {
@@ -53,6 +55,36 @@ export function ImportedProductsPage() {
   const { mutate: deleteProduct } = useDeleteProduct();
   const { mutate: deleteProducts, isPending: deletingAll } =
     useDeleteProducts();
+  const { mutateAsync: removeDuplicates, isPending: dedupeBusy } =
+    useRemoveDuplicates();
+
+  const handleRemoveDuplicates = async () => {
+    try {
+      const check = await removeDuplicates(true); // count only
+      if (check.duplicates === 0) {
+        toast({
+          title: "No duplicates",
+          description: "Every imported product is unique.",
+        });
+        return;
+      }
+      const ok = window.confirm(
+        `${check.duplicates} duplicate product(s) found (same photo or same title). Keep the oldest copy and delete the rest?`,
+      );
+      if (!ok) return;
+      const done = await removeDuplicates(false);
+      toast({
+        title: "Duplicates removed",
+        description: `${done.deleted} duplicate product(s) deleted.`,
+      });
+    } catch (err) {
+      toast({
+        title: "Duplicate cleanup failed",
+        description: String((err as any)?.response?.data?.error ?? err),
+        variant: "destructive",
+      });
+    }
+  };
 
   const handleToggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -137,6 +169,13 @@ export function ImportedProductsPage() {
           </p>
         </div>
         <div className='flex items-center gap-2'>
+          <Button
+            onClick={handleRemoveDuplicates}
+            disabled={dedupeBusy}
+            variant='outline'>
+            <Copy className='h-4 w-4 mr-2' />{" "}
+            {dedupeBusy ? "Checking..." : "Remove Duplicates"}
+          </Button>
           <Button
             onClick={() => {}}
             disabled={selectedIds.size === 0}

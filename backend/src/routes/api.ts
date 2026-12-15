@@ -68,6 +68,11 @@ router.delete(
   requireAuth,
   wrap(prodCtrl.deleteImportJob),
 );
+router.post(
+  "/products/dedupe",
+  requireAuth,
+  wrap(prodCtrl.removeDuplicateProducts),
+);
 router.get("/products", requireAuth, wrap(prodCtrl.getProducts));
 router.get("/products/:id", requireAuth, wrap(prodCtrl.getProduct));
 router.delete("/products/:id", requireAuth, wrap(prodCtrl.deleteProduct));

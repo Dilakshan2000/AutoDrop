@@ -3,6 +3,7 @@ import { prisma } from "../lib/prisma";
 import { AliExpressClient } from "./aliexpress-client";
 import { createSystemLog } from "./logging";
 import { buildRelevanceMatcher } from "./relevance";
+import { DuplicateIndex } from "./dedupe";
 import { decrypt } from "../lib/encryption";
 import {
   AliExpressProduct,
@@ -138,7 +139,18 @@ export class ProductService {
     let pageIndex = 1;
     let irrelevantStreak = 0;
     let stoppedEarly = false;
-    const seenIds = new Set<string>();
+    // Everything this user already has (one query): itemId, title and photo keys.
+    const known = new DuplicateIndex();
+    const existingRows = await prisma.product.findMany({
+      where: { importedById: userId },
+      select: {
+        id: true,
+        productId: true,
+        productTitle: true,
+        productImage: true,
+      },
+    });
+    for (const r of existingRows) known.add(r, r.id);
 
     const report = (): ImportProgress => ({
       jobId,
@@ -159,6 +171,14 @@ export class ProductService {
         select: { status: true },
       });
       return j?.status === "CANCELLED";
+    };
+
+    const emit = async () => {
+      try {
+        await onProgress?.(report());
+      } catch (e) {
+        console.error("Import progress update failed:", e);
+      }
     };
 
     try {
@@ -210,46 +230,37 @@ export class ProductService {
         dropped.price += d.price;
         dropped.orders += d.orders;
 
-        // In-batch + DB dedup using ONE query for the whole page
-        const fresh: AliExpressProduct[] = [];
-        const pageIds: string[] = [];
+        // Show "searching" progress right after each page is fetched
+        await emit();
+
+        // Dedup: same itemId (update it), or a clone with another itemId but the
+        // same title / photo (skip it). Also covers repeats inside this run.
+        const toInsert: AliExpressProduct[] = [];
         for (const product of kept) {
           if (!product.productId) continue;
-          if (seenIds.has(product.productId)) {
+          processed++;
+
+          const knownId = known.existingId(product.productId);
+          if (knownId !== undefined) {
+            if (knownId) await this.updateProductIfChanged(knownId, product);
             duplicates++;
             continue;
           }
-          seenIds.add(product.productId);
-          pageIds.push(product.productId);
-          fresh.push(product);
-        }
-
-        const existingRows =
-          pageIds.length ?
-            await prisma.product.findMany({
-              where: { importedById: userId, productId: { in: pageIds } },
-              select: { id: true, productId: true },
-            })
-          : [];
-        const existingMap = new Map(
-          existingRows.map((r) => [r.productId, r.id]),
-        );
-
-        const toInsert: AliExpressProduct[] = [];
-        for (const product of fresh) {
-          processed++;
-          const existingId = existingMap.get(product.productId);
-          if (existingId) {
-            await this.updateProductIfChanged(existingId, product);
+          if (known.isClone(product)) {
             duplicates++;
-          } else if (imported + toInsert.length < requestedCount) {
-            toInsert.push(product);
+            continue;
           }
+          if (imported + toInsert.length >= requestedCount) continue;
+
+          known.add(product); // reserve so later rows in this run cannot repeat it
+          toInsert.push(product);
         }
 
-        if (toInsert.length) {
+        // Insert in small chunks so the progress bar moves smoothly
+        const CHUNK = 5;
+        for (let i = 0; i < toInsert.length; i += CHUNK) {
           const result = await this.insertProducts(
-            toInsert,
+            toInsert.slice(i, i + CHUNK),
             userId,
             jobId,
             apiConfigId,
@@ -257,13 +268,14 @@ export class ProductService {
           imported += result.inserted;
           failed += result.failed;
           duplicates += result.skipped;
+          await emit();
+          if (await isCancelled()) {
+            cancelled = true;
+            break;
+          }
         }
+        if (cancelled) break;
 
-        try {
-          await onProgress?.(report());
-        } catch (e) {
-          console.error("Import progress update failed:", e);
-        }
         pageIndex++;
 
         // Results get worse the deeper you go: stop once 2 whole pages had nothing on-topic.

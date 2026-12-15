@@ -5,6 +5,8 @@ import {
   useImportProducts,
   useImportJobs,
   useCancelImportJob,
+  useImportJobProgress,
+  ACTIVE_JOB_STATUSES,
 } from "@/services/api-hooks";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -79,8 +81,12 @@ export function ProductImporterPage() {
           });
         },
         onError: (err) => {
+          // 409 = an import is already running: show it instead of starting a second one
+          const running = (err as any)?.response?.data?.jobId;
+          if ((err as any)?.response?.status === 409 && running)
+            setActiveJobId(running);
           toast({
-            title: "Import failed",
+            title: "Import not started",
             description: extractErrorMessage(err),
             variant: "destructive",
           });
@@ -89,7 +95,15 @@ export function ProductImporterPage() {
     );
   };
 
-  const activeJob = jobs?.jobs?.find((j) => j.id === activeJobId);
+  // Pick up a job that is still running after a page reload / navigation
+  const runningFromList = jobs?.jobs?.find((j) =>
+    ACTIVE_JOB_STATUSES.includes(j.status),
+  );
+  const trackedId = activeJobId ?? runningFromList?.id ?? null;
+  const { data: liveJob } = useImportJobProgress(trackedId);
+  const activeJob =
+    liveJob ??
+    (trackedId ? jobs?.jobs?.find((j) => j.id === trackedId) : undefined);
 
   return (
     <div className='space-y-6'>
@@ -251,10 +265,7 @@ export function ProductImporterPage() {
           {activeJob ?
             <ActiveJobCard
               job={activeJob}
-              onCancel={() => {
-                cancelJob(activeJob.id);
-                setActiveJobId(null);
-              }}
+              onCancel={() => cancelJob(activeJob.id)}
               isCancelling={cancelling}
             />
           : <EmptyImportCard />}
@@ -360,10 +371,23 @@ function ActiveJobCard({
   onCancel: () => void;
   isCancelling: boolean;
 }) {
-  const percent =
+  const isActive = job.status === "PENDING" || job.status === "RUNNING";
+  const rawPercent =
     job.requestedCount > 0 ?
       Math.round((job.importedCount / job.requestedCount) * 100)
     : 0;
+  // a finished job is 100%; a running one never shows 100% before it is really done
+  const percent =
+    job.status === "COMPLETED" ? 100
+    : isActive ? Math.min(rawPercent, 99)
+    : rawPercent;
+  const stage =
+    job.status === "PENDING" ? "Starting..."
+    : job.status === "RUNNING" && job.retrievedCount === 0 ?
+      "Searching AliExpress..."
+    : job.status === "RUNNING" ?
+      `Checked ${job.retrievedCount} results · ${job.importedCount} of ${job.requestedCount} imported`
+    : `${job.importedCount} of ${job.requestedCount} imported`;
   const statusColors: Record<string, string> = {
     PENDING: "text-muted-foreground",
     RUNNING: "text-primary",
@@ -393,6 +417,7 @@ function ActiveJobCard({
             <span className='font-medium'>{percent}%</span>
           </div>
           <Progress value={percent} />
+          <p className='text-xs text-muted-foreground'>{stage}</p>
         </div>
         <div className='grid grid-cols-3 gap-4 text-center'>
           <StatMini
@@ -421,7 +446,7 @@ function ActiveJobCard({
         <Button
           variant='outline'
           onClick={onCancel}
-          disabled={isCancelling}
+          disabled={isCancelling || !isActive}
           className='w-full'>
           {isCancelling ?
             "Cancelling..."
