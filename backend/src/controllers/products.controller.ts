@@ -482,8 +482,9 @@ export async function getDashboardStats(req: Request, res: Response) {
       totalImported: totalImported._sum.importedCount ?? 0,
       totalExported: totalExported._sum.productCount ?? 0,
       freeShippingProducts,
-      avgRating: avgRating._avg.productRating ?? 0,
-      avgPrice: avgPrice._avg.supplierPrice ?? 0,
+      // Prisma Decimal serializes to a string in JSON; the dashboard needs numbers.
+      avgRating: Number(avgRating._avg.productRating ?? 0) || 0,
+      avgPrice: Number(avgPrice._avg.supplierPrice ?? 0) || 0,
       successfulApiRequests,
       failedApiRequests,
     },
