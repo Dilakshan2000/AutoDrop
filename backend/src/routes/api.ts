@@ -23,24 +23,51 @@ router.post("/auth/refresh", wrap(authCtrl.refresh));
 router.get("/auth/me", wrap(authCtrl.me));
 
 /* Auth - AliExpress OAuth */
-router.post("/auth/aliexpress/url", requireAuth, wrap(authCtrl.aliExpressAuthorizeUrl));
+router.post(
+  "/auth/aliexpress/url",
+  requireAuth,
+  wrap(authCtrl.aliExpressAuthorizeUrl),
+);
 router.get("/auth/aliexpress/callback", wrap(authCtrl.aliExpressCallback));
 
 /* AliExpress Connection Status - protected */
-router.get("/auth/aliexpress/status", requireAuth, wrap(authCtrl.getAliExpressStatus));
-router.post("/auth/aliexpress/refresh", requireAuth, wrap(authCtrl.refreshAliExpressToken));
+router.get(
+  "/auth/aliexpress/status",
+  requireAuth,
+  wrap(authCtrl.getAliExpressStatus),
+);
+router.post(
+  "/auth/aliexpress/refresh",
+  requireAuth,
+  wrap(authCtrl.refreshAliExpressToken),
+);
 
 /* API Settings - protected */
 router.get("/settings/api", requireAuth, wrap(authCtrl.getApiConfig));
 router.post("/settings/api", requireAuth, wrap(authCtrl.saveApiConfig));
-router.post("/settings/api/test", requireAuth, wrap(authCtrl.testApiConnection));
+router.post(
+  "/settings/api/test",
+  requireAuth,
+  wrap(authCtrl.testApiConnection),
+);
 
 /* Products - protected */
 router.post("/products/search", requireAuth, wrap(prodCtrl.searchProducts));
 router.post("/products/import", requireAuth, wrap(prodCtrl.importProducts));
 router.get("/products/jobs", requireAuth, wrap(prodCtrl.listImportJobs));
 router.get("/products/jobs/:id", requireAuth, wrap(prodCtrl.getImportJob));
-router.post("/products/jobs/:id/cancel", requireAuth, wrap(prodCtrl.cancelImportJob));
+router.post(
+  "/products/jobs/:id/cancel",
+  requireAuth,
+  wrap(prodCtrl.cancelImportJob),
+);
+// Batch delete routes must be registered before "/products/:id"
+router.delete("/products/jobs", requireAuth, wrap(prodCtrl.deleteImportJobs));
+router.delete(
+  "/products/jobs/:id",
+  requireAuth,
+  wrap(prodCtrl.deleteImportJob),
+);
 router.get("/products", requireAuth, wrap(prodCtrl.getProducts));
 router.get("/products/:id", requireAuth, wrap(prodCtrl.getProduct));
 router.delete("/products/:id", requireAuth, wrap(prodCtrl.deleteProduct));
@@ -73,7 +100,7 @@ router.get(
       source,
     });
     return res.json(result);
-  })
+  }),
 );
 
 export default router;

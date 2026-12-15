@@ -99,7 +99,13 @@ export function useAliExpressAuthorizeUrl() {
 // AliExpress Connection Status
 // ------------------------------------------------------------
 export type AliExpressStatus = {
-  state: "not_configured" | "not_authorized" | "authorized" | "expired" | "refresh_failed" | "connection_failed";
+  state:
+    | "not_configured"
+    | "not_authorized"
+    | "authorized"
+    | "expired"
+    | "refresh_failed"
+    | "connection_failed";
   message: string;
   configured: boolean;
   appKey?: string;
@@ -114,7 +120,9 @@ export function useAliExpressStatus() {
   return useQuery({
     queryKey: ["aliexpress", "status"],
     queryFn: async () => {
-      const { data } = await api.get<AliExpressStatus>("/auth/aliexpress/status");
+      const { data } = await api.get<AliExpressStatus>(
+        "/auth/aliexpress/status",
+      );
       return data;
     },
     // Poll every 30 seconds to keep status fresh
@@ -126,9 +134,11 @@ export function useRefreshAliExpressToken() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async () => {
-      const { data } = await api.post<{ ok: boolean; message?: string; error?: string }>(
-        "/auth/aliexpress/refresh",
-      );
+      const { data } = await api.post<{
+        ok: boolean;
+        message?: string;
+        error?: string;
+      }>("/auth/aliexpress/refresh");
       return data;
     },
     onSuccess: () => {
@@ -361,12 +371,33 @@ export function useDeleteProducts() {
   });
 }
 
+export function useDeleteImportJobs() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (ids: string[]) => {
+      const { data } = await api.delete<{
+        deletedJobs: number;
+        deletedProducts: number;
+        skipped: number;
+      }>("/products/jobs", { data: { ids } } as any);
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["products"] });
+      qc.invalidateQueries({ queryKey: ["export"] });
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+  });
+}
+
 // ------------------------------------------------------------
 // CSV Export
 // ------------------------------------------------------------
 export type ExportInput = {
   ids?: string[];
   importJobId?: string;
+  /** batches (import jobs) to include; an empty array is rejected by the server */
+  importJobIds?: string[];
   columns?: string[];
 };
 

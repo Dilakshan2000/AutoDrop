@@ -77,6 +77,8 @@ export type ImportJobSummary = {
   createdAt: string;
   completedAt?: string | null;
   errorMessage?: string | null;
+  /** products currently stored for this batch */
+  productCount?: number;
 };
 
 export type Category = {

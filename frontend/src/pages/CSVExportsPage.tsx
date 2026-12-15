@@ -5,6 +5,8 @@ import {
   usePreviewExport,
   useExportProducts,
   useExportLogs,
+  useImportJobs,
+  useDeleteImportJobs,
 } from "@/services/api-hooks";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -31,6 +33,7 @@ import {
   RefreshCw,
   Clock,
   ExternalLink,
+  Trash2,
 } from "lucide-react";
 
 const COLUMNS = [
@@ -57,7 +60,71 @@ export function CSVExportsPage() {
     usePreviewExport();
   const { mutate: exportProducts, isPending: exportPending } =
     useExportProducts();
-  const { data: logs, isPending: logsPending } = useExportLogs(20, 0);
+  const {
+    data: logs,
+    isPending: logsPending,
+    refetch: refetchLogs,
+  } = useExportLogs(20, 0);
+  const {
+    data: jobsData,
+    isPending: jobsPending,
+    refetch: refetchJobs,
+  } = useImportJobs(100, 0);
+  const { mutate: deleteJobs, isPending: deleting } = useDeleteImportJobs();
+
+  const jobs = jobsData?.jobs ?? [];
+  const [selectedJobIds, setSelectedJobIds] = React.useState<string[]>([]);
+  const selectedJobs = jobs.filter((j) => selectedJobIds.includes(j.id));
+  const selectedProductTotal = selectedJobs.reduce(
+    (n, j) => n + (j.productCount ?? 0),
+    0,
+  );
+
+  const clearPreview = () => {
+    setPreview(null);
+    setTotalProducts(0);
+  };
+
+  const toggleJob = (id: string) => {
+    setSelectedJobIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+    clearPreview();
+  };
+
+  const allSelected = jobs.length > 0 && selectedJobIds.length === jobs.length;
+  const toggleAllJobs = () => {
+    setSelectedJobIds(allSelected ? [] : jobs.map((j) => j.id));
+    clearPreview();
+  };
+
+  const handleDeleteSelected = () => {
+    if (!selectedJobIds.length) return;
+    const ok = window.confirm(
+      `Delete ${selectedJobIds.length} batch(es) and their ${selectedProductTotal} imported product(s) permanently? This cannot be undone.`,
+    );
+    if (!ok) return;
+    deleteJobs(selectedJobIds, {
+      onSuccess: (r) => {
+        toast({
+          title: "Batches deleted",
+          description:
+            `${r.deletedJobs} batch(es) and ${r.deletedProducts} product(s) removed.` +
+            (r.skipped ?
+              ` ${r.skipped} running batch(es) were skipped - cancel them first.`
+            : ""),
+        });
+        setSelectedJobIds([]);
+        clearPreview();
+      },
+      onError: (err) =>
+        toast({
+          title: "Delete failed",
+          description: extractErrorMessage(err),
+          variant: "destructive",
+        }),
+    });
+  };
 
   const toggleColumn = (key: ColumnKey) => {
     setSelectedColumns((prev) =>
@@ -68,7 +135,7 @@ export function CSVExportsPage() {
   const handlePreview = () => {
     setIsPreviewing(true);
     previewExport(
-      { columns: selectedColumns },
+      { columns: selectedColumns, importJobIds: selectedJobIds },
       {
         onSuccess: (data) => {
           setPreview(data.preview);
@@ -90,7 +157,7 @@ export function CSVExportsPage() {
   const handleExport = () => {
     setIsExporting(true);
     exportProducts(
-      { columns: selectedColumns },
+      { columns: selectedColumns, importJobIds: selectedJobIds },
       {
         onSuccess: (blob) => {
           const url = URL.createObjectURL(blob);
@@ -125,11 +192,18 @@ export function CSVExportsPage() {
         <div>
           <h1 className='text-2xl font-bold text-foreground'>CSV Exports</h1>
           <p className='text-muted-foreground'>
-            Preview and export your imported products to CSV.
+            Pick the import batches you want, then preview and export them to
+            CSV.
           </p>
         </div>
         <div className='flex items-center gap-2'>
-          <Button variant='outline' onClick={() => {}} size='sm'>
+          <Button
+            variant='outline'
+            onClick={() => {
+              refetchJobs();
+              refetchLogs();
+            }}
+            size='sm'>
             <RefreshCw className='h-4 w-4 mr-2' /> Refresh
           </Button>
         </div>
@@ -138,6 +212,73 @@ export function CSVExportsPage() {
       <div className='grid grid-cols-1 lg:grid-cols-12 gap-6'>
         {/* Column selector + actions */}
         <div className='lg:col-span-4 space-y-6'>
+          <Card>
+            <CardHeader>
+              <div className='flex items-center justify-between'>
+                <CardTitle className='text-sm font-medium'>Batches</CardTitle>
+                <label className='flex items-center gap-2 text-xs text-muted-foreground cursor-pointer'>
+                  <input
+                    type='checkbox'
+                    checked={allSelected}
+                    onChange={toggleAllJobs}
+                    className='h-4 w-4 rounded border-input'
+                  />
+                  Select all
+                </label>
+              </div>
+              <CardDescription>
+                Only the selected batches are exported. Delete batches you don't
+                want.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className='space-y-1 max-h-80 overflow-y-auto pr-2'>
+              {jobsPending ?
+                <p className='text-sm text-muted-foreground'>
+                  Loading batches...
+                </p>
+              : jobs.length === 0 ?
+                <p className='text-sm text-muted-foreground'>
+                  No batches yet. Import products first.
+                </p>
+              : jobs.map((job) => (
+                  <label
+                    key={job.id}
+                    className='flex items-start gap-2 p-2 rounded hover:bg-accent cursor-pointer transition-colors'>
+                    <input
+                      type='checkbox'
+                      checked={selectedJobIds.includes(job.id)}
+                      onChange={() => toggleJob(job.id)}
+                      className='h-4 w-4 mt-1 rounded border-input'
+                    />
+                    <span className='flex-1 min-w-0'>
+                      <span className='block text-sm font-medium text-foreground truncate'>
+                        {job.keyword || job.categoryName || "Untitled batch"}
+                      </span>
+                      <span className='block text-xs text-muted-foreground'>
+                        {new Date(job.createdAt).toLocaleString()} ·{" "}
+                        {job.productCount ?? 0} products · {job.status}
+                      </span>
+                    </span>
+                  </label>
+                ))
+              }
+            </CardContent>
+            <CardFooter className='border-t flex items-center justify-between gap-2'>
+              <span className='text-xs text-muted-foreground'>
+                {selectedJobIds.length} selected · {selectedProductTotal}{" "}
+                products
+              </span>
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={handleDeleteSelected}
+                disabled={!selectedJobIds.length || deleting}>
+                <Trash2 className='h-4 w-4 mr-1' />{" "}
+                {deleting ? "Deleting..." : "Delete selected"}
+              </Button>
+            </CardFooter>
+          </Card>
+
           <Card>
             <CardHeader>
               <CardTitle className='text-sm font-medium'>Columns</CardTitle>
@@ -167,7 +308,9 @@ export function CSVExportsPage() {
             <CardContent className='space-y-3'>
               <Button
                 onClick={handlePreview}
-                disabled={previewPending || isPreviewing}
+                disabled={
+                  previewPending || isPreviewing || selectedJobIds.length === 0
+                }
                 className='w-full'>
                 {previewPending || isPreviewing ?
                   <span className='flex items-center justify-center'>
@@ -180,7 +323,12 @@ export function CSVExportsPage() {
               </Button>
               <Button
                 onClick={handleExport}
-                disabled={exportPending || isExporting || !preview}
+                disabled={
+                  exportPending ||
+                  isExporting ||
+                  selectedJobIds.length === 0 ||
+                  selectedProductTotal === 0
+                }
                 className='w-full'>
                 {exportPending || isExporting ?
                   <span className='flex items-center justify-center'>
@@ -209,7 +357,8 @@ export function CSVExportsPage() {
                 <div className='h-96 flex flex-col items-center justify-center text-muted-foreground'>
                   <Clock className='h-12 w-12 mb-3 opacity-50' />
                   <p>
-                    Configure columns and click Preview to see the CSV output.
+                    Select one or more batches, then click Preview to see the
+                    CSV output.
                   </p>
                 </div>
               : <div className='overflow-auto border rounded-lg p-4 max-h-[60vh] font-mono text-xs text-muted-foreground whitespace-pre-wrap break-all'>

@@ -230,16 +230,95 @@ export async function listImportJobs(req: Request, res: Response) {
   const userId = (req as any).user?.id;
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
   const { limit = 20, offset = 0 } = req.query as any;
-  const [jobs, total] = await Promise.all([
+  const [rows, total] = await Promise.all([
     prisma.importJob.findMany({
       where: { userId },
       orderBy: { createdAt: "desc" },
-      take: Number(limit),
-      skip: Number(offset),
+      take: Math.min(Math.max(Number(limit) || 20, 1), 200),
+      skip: Math.max(Number(offset) || 0, 0),
+      include: { _count: { select: { products: true } } },
     }),
     prisma.importJob.count({ where: { userId } }),
   ]);
+  // productCount = products really stored for this batch (what an export would contain)
+  const jobs = rows.map(({ _count, ...job }) => ({
+    ...job,
+    productCount: _count.products,
+  }));
   return res.json({ jobs, total });
+}
+
+/**
+ * Delete whole batches: every product imported by the batch AND the batch itself.
+ * Running batches must be cancelled first.
+ */
+async function deleteBatches(userId: string, ids: string[]) {
+  const jobs = await prisma.importJob.findMany({
+    where: { id: { in: ids }, userId },
+    select: { id: true, status: true },
+  });
+  const deletable = jobs
+    .filter((j) => !["PENDING", "RUNNING"].includes(j.status))
+    .map((j) => j.id);
+  const skipped = jobs.length - deletable.length;
+  if (!deletable.length) return { deletedJobs: 0, deletedProducts: 0, skipped };
+
+  // Products first: the schema would only detach them (SetNull) and leave orphans behind.
+  const [prods, delJobs] = await prisma.$transaction([
+    prisma.product.deleteMany({
+      where: { importJobId: { in: deletable }, importedById: userId },
+    }),
+    prisma.importJob.deleteMany({ where: { id: { in: deletable }, userId } }),
+  ]);
+  return { deletedJobs: delJobs.count, deletedProducts: prods.count, skipped };
+}
+
+export async function deleteImportJob(req: Request, res: Response) {
+  const userId = (req as any).user?.id;
+  if (!userId) return res.status(401).json({ error: "Not authenticated" });
+  const result = await deleteBatches(userId, [String(req.params.id)]);
+  if (result.deletedJobs === 0) {
+    return res.status(result.skipped ? 409 : 404).json({
+      error:
+        result.skipped ?
+          "This batch is still running. Cancel it first."
+        : "Batch not found",
+    });
+  }
+  return res.json({ ok: true, ...result });
+}
+
+export async function deleteImportJobs(req: Request, res: Response) {
+  const userId = (req as any).user?.id;
+  if (!userId) return res.status(401).json({ error: "Not authenticated" });
+  const { ids } = req.body as { ids?: string[] };
+  if (!Array.isArray(ids) || !ids.length) {
+    return res
+      .status(400)
+      .json({ error: "Select at least one batch to delete" });
+  }
+  const result = await deleteBatches(userId, ids.map(String));
+  return res.json({ ok: true, ...result });
+}
+
+/** Shared by preview + export. importJobIds = the batches picked in the CSV Exports page. */
+function buildExportWhere(
+  userId: string,
+  body: any,
+): { where?: any; error?: string } {
+  const { ids, importJobId, importJobIds } = body ?? {};
+  const where: any = { importedById: userId };
+  if (importJobIds !== undefined) {
+    // An explicit empty selection must never fall back to "export everything".
+    if (!Array.isArray(importJobIds) || importJobIds.length === 0) {
+      return { error: "Select at least one batch to export" };
+    }
+    where.importJobId = { in: importJobIds.map(String) };
+  } else if (importJobId) {
+    where.importJobId = String(importJobId);
+  }
+  if (Array.isArray(ids) && ids.length) where.id = { in: ids };
+  return { where };
 }
 
 export async function cancelImportJob(req: Request, res: Response) {
@@ -334,15 +413,18 @@ export async function exportProducts(req: Request, res: Response) {
   const userId = (req as any).user?.id;
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
 
-  const { ids, importJobId, columns } = req.body as {
-    ids?: string[];
-    importJobId?: string;
+  const { columns, importJobId, importJobIds } = req.body as {
     columns?: string[];
+    importJobId?: string;
+    importJobIds?: string[];
   };
-
-  const where: any = { importedById: userId };
-  if (importJobId) where.importJobId = importJobId;
-  if (ids && ids.length) where.id = { in: ids };
+  const built = buildExportWhere(userId, req.body);
+  if (built.error) return res.status(400).json({ error: built.error });
+  const where = built.where;
+  const singleJobId =
+    Array.isArray(importJobIds) && importJobIds.length === 1 ?
+      String(importJobIds[0])
+    : importJobId;
 
   const products = await prisma.product.findMany({
     where,
@@ -360,7 +442,7 @@ export async function exportProducts(req: Request, res: Response) {
   // Save export log
   await createExportLog({
     userId,
-    importJobId,
+    importJobId: singleJobId,
     filename,
     productCount: products.length,
     filePath: "", // In production, store file and record path
@@ -375,15 +457,10 @@ export async function previewExport(req: Request, res: Response) {
   const userId = (req as any).user?.id;
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
 
-  const { ids, importJobId, columns } = req.body as {
-    ids?: string[];
-    importJobId?: string;
-    columns?: string[];
-  };
-
-  const where: any = { importedById: userId };
-  if (importJobId) where.importJobId = importJobId;
-  if (ids && ids.length) where.id = { in: ids };
+  const { columns } = req.body as { columns?: string[] };
+  const built = buildExportWhere(userId, req.body);
+  if (built.error) return res.status(400).json({ error: built.error });
+  const where = built.where;
 
   const products = await prisma.product.findMany({
     where,
