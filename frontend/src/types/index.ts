@@ -76,6 +76,7 @@ export type ImportJobSummary = {
   status: string;
   createdAt: string;
   completedAt?: string | null;
+  errorMessage?: string | null;
 };
 
 export type Category = {
@@ -142,6 +143,12 @@ export type ApiConfig = {
   createdAt?: string;
   updatedAt?: string;
   // AliExpress connection status (from /auth/aliexpress/status)
-  state?: "not_configured" | "not_authorized" | "authorized" | "expired" | "refresh_failed" | "connection_failed";
+  state?:
+    | "not_configured"
+    | "not_authorized"
+    | "authorized"
+    | "expired"
+    | "refresh_failed"
+    | "connection_failed";
   message?: string;
 };

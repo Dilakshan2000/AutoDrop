@@ -263,7 +263,12 @@ export class AliExpressClient {
           throw apiErr;
         }
         if (!res.ok) {
-          throw new AliExpressApiError(`HTTP ${res.status}: ${res.statusText}`);
+          const body = (await res.text().catch(() => "")).slice(0, 300);
+          const httpErr = new AliExpressApiError(
+            `HTTP ${res.status}${res.statusText ? ": " + res.statusText : ""}${body ? " - " + body : ""}`,
+          ) as AliExpressApiError;
+          httpErr.status = res.status;
+          throw httpErr;
         }
 
         const text = await res.text();
@@ -300,15 +305,31 @@ export class AliExpressClient {
           throw apiErr;
         }
 
+        // Newer IOP gateway error shape: { code, message, type, request_id }
+        if (
+          data &&
+          data.code != null &&
+          !["0", "00"].includes(String(data.code)) &&
+          (data.message || data.msg) &&
+          !Object.keys(data).some((k) => k.endsWith("_response"))
+        ) {
+          const apiErr = new AliExpressApiError(
+            `AliExpress error ${data.code}: ${data.message || data.msg}`,
+          ) as AliExpressApiError;
+          apiErr.code = data.code;
+          apiErr.status = res.status;
+          throw apiErr;
+        }
+
         return data;
       } catch (err: any) {
         lastError = err;
+        // Deterministic API errors (bad params, auth, permissions, 4xx) never
+        // succeed on retry - fail fast instead of hanging for minutes.
         if (
           err instanceof AliExpressApiError &&
-          err.subCode &&
-          /invalid_session|access_token/i.test(String(err.subCode))
+          !(err.status === 429 || (err.status != null && err.status >= 500))
         ) {
-          // Don't retry auth errors
           throw err;
         }
         if (err.name === "AbortError") {
@@ -497,26 +518,68 @@ export class AliExpressClient {
   ): Promise<PaginatedSearchResult> {
     await this.getAccessToken(apiConfigId);
 
-    const pageSize = filters.pageSize ?? this.defaultPageSize;
-    const pageIndex = filters.pageIndex ?? 1;
-    const country =
-      filters.destinationCountry ?? env.ALIEXPRESS_DEFAULT_COUNTRY;
-    const currency = filters.currency ?? env.ALIEXPRESS_DEFAULT_CURRENCY;
-    const locale = env.ALIEXPRESS_DEFAULT_LOCALE;
+    const keyword = (filters.keyword ?? "").trim();
+    if (!keyword && !filters.categoryId) {
+      throw new AliExpressApiError(
+        "A keyword or category is required to search products.",
+      );
+    }
 
+    const pageSize = Math.min(
+      Math.max(filters.pageSize ?? this.defaultPageSize, 1),
+      50,
+    );
+    const pageIndex = Math.max(filters.pageIndex ?? 1, 1);
+
+    // Official aliexpress.ds.text.search parameter names are camelCase
+    // (keyWord / pageSize / pageIndex / sortBy). The previous snake_case names
+    // (keyword, page_size, page_index) were ignored by AliExpress, so every
+    // search came back empty and imports finished with 0 products.
     const params: Record<string, string> = {
-      keyword: filters.keyword ?? "",
-      countryCode: country,
-      currency,
-      local: locale,
-      page_size: String(pageSize),
-      page_index: String(pageIndex),
+      keyWord: keyword,
+      countryCode: filters.destinationCountry ?? env.ALIEXPRESS_DEFAULT_COUNTRY,
+      currency: filters.currency ?? env.ALIEXPRESS_DEFAULT_CURRENCY,
+      local: env.ALIEXPRESS_DEFAULT_LOCALE,
+      pageSize: String(pageSize),
+      pageIndex: String(pageIndex),
     };
+    if (filters.categoryId) params.categoryId = String(filters.categoryId);
 
-    if (filters.sort) params.sort = filters.sort;
+    const sortBy = this.mapSort(filters.sort);
+    let data: any;
+    if (sortBy) {
+      try {
+        data = await this.request("aliexpress.ds.text.search", {
+          ...params,
+          sortBy,
+        });
+      } catch (err: any) {
+        // An unsupported sort value must never block the import: retry unsorted.
+        if (
+          err instanceof AliExpressApiError &&
+          err.status !== 429 &&
+          !(err.status && err.status >= 500)
+        ) {
+          data = await this.request("aliexpress.ds.text.search", params);
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      data = await this.request("aliexpress.ds.text.search", params);
+    }
+    return this.normalizeSearchResponse(data, pageIndex, pageSize);
+  }
 
-    const data = await this.request("aliexpress.ds.text.search", params);
-    return this.normalizeSearchResponse(data);
+  private mapSort(sort?: string): string | null {
+    if (!sort) return null;
+    const map: Record<string, string> = {
+      salesDesc: "orders,desc",
+      orders: "orders,desc",
+      priceAsc: "min_price,asc",
+      priceDesc: "max_price,desc",
+    };
+    return map[sort] ?? (sort.includes(",") ? sort : null);
   }
 
   /* ------------------------------------------------------------------ */
@@ -547,57 +610,128 @@ export class AliExpressClient {
   /*  Response normalization                                            */
   /* ------------------------------------------------------------------ */
 
-  private normalizeSearchResponse(data: any): PaginatedSearchResult {
-    const respKey = Object.keys(data).find((k) =>
-      k.toLowerCase().includes("text_search_response"),
-    );
-    const resp = respKey ? data[respKey] : data;
-    const code = resp.code;
+  /** Depth-limited search for the array of product objects in any response shape. */
+  private findProductArray(node: any, depth = 0): any[] | null {
+    if (!node || depth > 6) return null;
+    if (Array.isArray(node)) {
+      if (
+        node.length > 0 &&
+        node.every((x) => x && typeof x === "object") &&
+        node.some(
+          (x) =>
+            x.itemId != null ||
+            x.item_id != null ||
+            x.product_id != null ||
+            x.productId != null,
+        )
+      ) {
+        return node;
+      }
+      for (const el of node) {
+        const found = this.findProductArray(el, depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
+    if (typeof node === "object") {
+      for (const key of [
+        "selection_search_product",
+        "products",
+        "product",
+        "items",
+        "result",
+        "data",
+      ]) {
+        if (node[key] !== undefined) {
+          const found = this.findProductArray(node[key], depth + 1);
+          if (found) return found;
+        }
+      }
+      for (const v of Object.values(node)) {
+        const found = this.findProductArray(v, depth + 1);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
 
-    if (code !== "00" && code !== 0 && code !== "0") {
+  private normalizeSearchResponse(
+    data: any,
+    requestedPageIndex = 1,
+    requestedPageSize = 20,
+  ): PaginatedSearchResult & { debug?: string } {
+    const respKey =
+      Object.keys(data).find((k) => /text_search_response$/i.test(k)) ??
+      Object.keys(data).find((k) => /_response$/i.test(k));
+    const resp = respKey ? data[respKey] : data;
+
+    const code = resp?.code ?? resp?.resp_code ?? resp?.data?.code;
+    if (code != null && !["00", "0", "200"].includes(String(code))) {
       throw new AliExpressApiError(
-        resp.msg || `API returned code ${code}`,
+        `AliExpress search error ${code}: ${resp.msg || resp.message || resp.sub_msg || "request rejected"}`,
       ) as AliExpressApiError;
-      // note: throw unreachable; kept for clarity
     }
 
-    const dataBlock = resp.data ?? resp;
-    const productsRaw =
-      dataBlock?.products?.selection_search_product ??
-      dataBlock?.products ??
-      [];
+    const dataBlock = resp?.data ?? resp?.result ?? resp ?? {};
+    const productsRaw = this.findProductArray(resp) ?? [];
+    const products: AliExpressProduct[] = productsRaw
+      .map((p: any) => this.normalizeProduct(p))
+      .filter((p: AliExpressProduct) => !!p.productId);
 
-    const products: AliExpressProduct[] =
-      Array.isArray(productsRaw) ?
-        productsRaw.map((p: any) => this.normalizeProduct(p))
-      : [];
+    const pageIndex =
+      Number(
+        dataBlock.pageIndex ?? dataBlock.page_index ?? requestedPageIndex,
+      ) || requestedPageIndex;
+    const pageSize =
+      Number(dataBlock.pageSize ?? dataBlock.page_size ?? requestedPageSize) ||
+      requestedPageSize;
+    const totalCount =
+      Number(dataBlock.totalCount ?? dataBlock.total_count ?? 0) || 0;
 
-    const pageIndex = Number(dataBlock.pageIndex ?? dataBlock.page_index ?? 1);
-    const pageSize = Number(
-      dataBlock.pageSize ?? dataBlock.page_size ?? products.length,
-    );
-    const totalCount = Number(
-      dataBlock.totalCount ?? dataBlock.total_count ?? products.length,
-    );
-
-    return {
+    const result: PaginatedSearchResult & { debug?: string } = {
       products,
       pageIndex,
       pageSize,
       totalCount,
-      hasMore: pageIndex * pageSize < totalCount,
+      hasMore:
+        products.length > 0 &&
+        (products.length >= Math.min(pageSize, requestedPageSize) ||
+          pageIndex * pageSize < totalCount),
     };
+    if (products.length === 0) {
+      // Keep a short snapshot of what AliExpress really returned for diagnosis.
+      try {
+        result.debug = JSON.stringify(data).slice(0, 1500);
+      } catch {
+        result.debug = "unserializable response";
+      }
+    }
+    return result;
+  }
+
+  private toAbsoluteUrl(u: any): string | null {
+    if (!u) return null;
+    const str = String(u).trim();
+    if (!str) return null;
+    if (str.startsWith("//")) return `https:${str}`;
+    if (/^https?:\/\//i.test(str)) return str;
+    return `https://${str.replace(/^\/+/, "")}`;
   }
 
   private normalizeProduct(p: any): AliExpressProduct {
-    // AliExpress dropshipping text search returns lowercase camel fields
-    const price =
-      parseFloat(p.targetSalePrice ?? p.target_sale_price ?? "0") || undefined;
-    const origPrice =
-      parseFloat(p.targetOriginalPrice ?? p.target_original_price ?? "0") ||
-      undefined;
-    // AliExpress returns shipping cost in dedicated fields; fall back to 0 (free/unknown) rather than
-    // miscomputing it as the discount between original and sale price.
+    const num = (v: any): number | undefined => {
+      if (v == null || v === "") return undefined;
+      const n = parseFloat(String(v).replace(/[^0-9.\-]/g, ""));
+      return Number.isFinite(n) && n > 0 ? n : undefined;
+    };
+
+    const price = num(
+      p.targetSalePrice ??
+        p.target_sale_price ??
+        p.salePrice ??
+        p.sale_price ??
+        p.app_sale_price,
+    );
     const shippingRaw =
       p.shippingPrice ??
       p.shipping_price ??
@@ -610,14 +744,28 @@ export class AliExpressClient {
       shippingRaw != null && shippingRaw !== "" ?
         parseFloat(String(shippingRaw)) || 0
       : undefined;
-    const rating = parseFloat(p.score ?? p.product_rating ?? "0") || undefined;
-    const orders = p.orders ?? p.lastest_volume ?? null;
+
+    // rating: "score" (0-5) or evaluateRate ("94.0%" -> 4.7)
+    let rating = num(p.score ?? p.product_rating ?? p.rating);
+    if (rating === undefined) {
+      const er = num(p.evaluateRate ?? p.evaluate_rate);
+      if (er !== undefined)
+        rating = er > 5 ? Math.round((er / 20) * 10) / 10 : er;
+    }
+    const orders = p.orders ?? p.lastest_volume ?? p.sales ?? null;
+    const id = String(
+      p.itemId ?? p.item_id ?? p.product_id ?? p.productId ?? "",
+    );
 
     return {
-      productId: String(p.itemId ?? p.product_id ?? ""),
-      productTitle: p.title ?? p.product_title ?? null,
-      productUrl: p.itemUrl ?? p.product_url ?? null,
-      productImage: p.itemMainPic ?? p.product_main_image_url ?? null,
+      productId: id,
+      productTitle: p.title ?? p.product_title ?? p.subject ?? null,
+      productUrl:
+        this.toAbsoluteUrl(p.itemUrl ?? p.product_url) ??
+        (id ? `https://www.aliexpress.com/item/${id}.html` : null),
+      productImage: this.toAbsoluteUrl(
+        p.itemMainPic ?? p.product_main_image_url ?? p.image,
+      ),
       categoryId: p.categoryId ?? p.category_id ?? null,
       categoryName: p.categoryName ?? p.category_name ?? null,
       supplierPrice: price,
@@ -625,6 +773,7 @@ export class AliExpressClient {
       totalCost: price !== undefined ? price + (shippingPrice ?? 0) : undefined,
       currency:
         p.targetOriginalPriceCurrency ??
+        p.targetSalePriceCurrency ??
         p.currency_code ??
         env.ALIEXPRESS_DEFAULT_CURRENCY,
       productRating: rating,

@@ -109,18 +109,24 @@ export class ProductService {
     failed: number;
     retrieved: number;
     processed: number;
+    cancelled: boolean;
+    note?: string;
   }> {
     const client = await this.getClientForConfig(apiConfigId);
     let imported = 0;
     let duplicates = 0;
     let failed = 0;
-    let retrieved = 0;
-    let processed = 0;
+    let retrieved = 0; // raw products returned by AliExpress
+    let processed = 0; // products that passed the filters
+    let cancelled = false;
+    let emptyReason: string | null = null;
+    const dropped = { shipping: 0, rating: 0, price: 0, orders: 0 };
 
-    const pageSize = Math.min(50, requestedCount);
+    // Fetch full pages: filters can drop many items, so allow extra pages.
+    const pageSize = Math.min(50, Math.max(requestedCount, 10));
+    const maxPages = Math.min(Math.ceil(requestedCount / pageSize) + 8, 20);
     let pageIndex = 1;
     const seenIds = new Set<string>();
-    const maxPages = Math.ceil(requestedCount / pageSize) + 2;
 
     const report = (): ImportProgress => ({
       jobId,
@@ -133,31 +139,65 @@ export class ProductService {
       failedCount: failed,
     });
 
+    // Cancel button runs in another request, so check the job row itself.
+    const isCancelled = async (): Promise<boolean> => {
+      if (cancelSignal?.cancelled) return true;
+      const j = await prisma.importJob.findUnique({
+        where: { id: jobId },
+        select: { status: true },
+      });
+      return j?.status === "CANCELLED";
+    };
+
     try {
-      while (retrieved < requestedCount && pageIndex <= maxPages) {
-        if (cancelSignal?.cancelled) {
-          throw new Error("Import cancelled by user");
+      while (imported < requestedCount && pageIndex <= maxPages) {
+        if (await isCancelled()) {
+          cancelled = true;
+          break;
         }
 
-        const page = await this.fetchPageWithRetry(client, apiConfigId, {
+        const page = (await this.fetchPageWithRetry(client, apiConfigId, {
           ...filters,
           pageSize,
           pageIndex,
           sort: "salesDesc",
-        });
+        })) as PaginatedSearchResult & { debug?: string };
 
-        if (!page.products || page.products.length === 0) break;
+        if (!page.products || page.products.length === 0) {
+          if (pageIndex === 1) {
+            emptyReason =
+              "AliExpress returned no products for this keyword and destination country. " +
+              "Try a broader keyword or check the System Logs for the raw API response.";
+            await createSystemLog({
+              userId,
+              apiConfigId,
+              level: LogLevel.WARN,
+              message: "AliExpress search returned 0 products",
+              source: "import-job",
+              meta: {
+                jobId,
+                keyword: filters.keyword,
+                rawResponse: page.debug ?? null,
+              },
+            });
+          }
+          break;
+        }
 
-        // Apply local filters (shipping, rating, price, orders)
-        const filteredPageProducts = this.applyLocalFilters(
+        retrieved += page.products.length;
+
+        // Local filters (shipping, rating, price, orders) with per-filter stats
+        const { kept, dropped: d } = this.filterWithStats(
           page.products,
           filters,
         );
+        dropped.shipping += d.shipping;
+        dropped.rating += d.rating;
+        dropped.price += d.price;
+        dropped.orders += d.orders;
 
-        retrieved += filteredPageProducts.length;
-
-        for (const product of filteredPageProducts) {
-          if (cancelSignal?.cancelled) break;
+        for (const product of kept) {
+          if (imported >= requestedCount) break;
           if (!product.productId) continue;
 
           processed++;
@@ -174,7 +214,6 @@ export class ProductService {
             where: { productId: product.productId, importedById: userId },
           });
           if (existing) {
-            // Update rather than overwrite with nulls
             await this.updateProductIfChanged(existing.id, product);
             duplicates++;
             continue;
@@ -194,8 +233,6 @@ export class ProductService {
               meta: { error: String(err) },
             });
           }
-
-          if (imported + duplicates + failed >= requestedCount) break;
         }
 
         try {
@@ -211,33 +248,44 @@ export class ProductService {
         await this.sleep(400);
       }
     } catch (err: any) {
-      if (err.message === "Import cancelled by user") {
-        await createSystemLog({
-          userId,
-          apiConfigId,
-          level: LogLevel.WARN,
-          message: "Import cancelled by user",
-          source: "import-job",
-          meta: { jobId },
-        });
-      } else {
-        await createSystemLog({
-          userId,
-          apiConfigId,
-          level: LogLevel.ERROR,
-          message: `Import job failed: ${err.message}`,
-          source: "import-job",
-          meta: { jobId },
-        });
-      }
+      await createSystemLog({
+        userId,
+        apiConfigId,
+        level: LogLevel.ERROR,
+        message: `Import job failed: ${err.message}`,
+        source: "import-job",
+        meta: { jobId },
+      });
       throw err;
+    }
+
+    // Explain every "0 imported" result instead of silently completing.
+    let note: string | undefined;
+    if (!cancelled && imported < requestedCount) {
+      if (retrieved === 0) {
+        note = emptyReason ?? "AliExpress returned no products.";
+      } else if (processed === 0) {
+        const parts = [
+          dropped.shipping ? `${dropped.shipping} by shipping type` : "",
+          dropped.rating ? `${dropped.rating} by rating` : "",
+          dropped.price ? `${dropped.price} by price` : "",
+          dropped.orders ? `${dropped.orders} by orders` : "",
+        ].filter(Boolean);
+        note = `AliExpress returned ${retrieved} products but all were removed by your filters (${parts.join(", ")}). Loosen the filters and try again.`;
+      } else if (imported === 0 && failed === 0) {
+        note = `All ${duplicates} matching products were already imported earlier.`;
+      } else if (failed > 0) {
+        note = `${failed} product(s) failed to save. See System Logs for details.`;
+      } else if (imported > 0) {
+        note = `Only ${imported} new product(s) were found for the requested ${requestedCount}.`;
+      }
     }
 
     await createSystemLog({
       userId,
       apiConfigId,
-      level: LogLevel.INFO,
-      message: "Import job completed",
+      level: cancelled ? LogLevel.WARN : LogLevel.INFO,
+      message: cancelled ? "Import cancelled by user" : "Import job completed",
       source: "import-job",
       meta: {
         jobId,
@@ -247,10 +295,20 @@ export class ProductService {
         failed,
         retrieved,
         processed,
+        dropped,
+        note: note ?? null,
       },
     });
 
-    return { imported, duplicates, failed, retrieved, processed };
+    return {
+      imported,
+      duplicates,
+      failed,
+      retrieved,
+      processed,
+      cancelled,
+      note,
+    };
   }
 
   /* ------------------------------------------------------------------ */
@@ -261,40 +319,70 @@ export class ProductService {
     products: AliExpressProduct[],
     filters: ProductSearchFilters,
   ): AliExpressProduct[] {
-    let result = products;
+    return this.filterWithStats(products, filters).kept;
+  }
 
-    if (filters.shippingType && filters.shippingType !== "any") {
-      result = result.filter((p) =>
-        this.matchesShippingType(p, filters.shippingType as "free" | "paid"),
-      );
+  /**
+   * Local filters for what the search API cannot filter natively.
+   * A value AliExpress did not supply (unknown rating / orders / shipping)
+   * is NOT treated as a failure - otherwise one missing field silently
+   * removes every product and the import ends with 0 results.
+   */
+  private filterWithStats(
+    products: AliExpressProduct[],
+    filters: ProductSearchFilters,
+  ): {
+    kept: AliExpressProduct[];
+    dropped: {
+      shipping: number;
+      rating: number;
+      price: number;
+      orders: number;
+    };
+  } {
+    const dropped = { shipping: 0, rating: 0, price: 0, orders: 0 };
+    const kept: AliExpressProduct[] = [];
+
+    for (const p of products) {
+      if (filters.shippingType && filters.shippingType !== "any") {
+        const unknown =
+          p.shippingPrice == null && !p.shippingType && !p.shippingMethod;
+        if (
+          !unknown &&
+          !this.matchesShippingType(p, filters.shippingType as "free" | "paid")
+        ) {
+          dropped.shipping++;
+          continue;
+        }
+      }
+      if (
+        filters.minRating != null &&
+        p.productRating != null &&
+        p.productRating < filters.minRating
+      ) {
+        dropped.rating++;
+        continue;
+      }
+      if (
+        (filters.minPrice != null &&
+          (p.supplierPrice == null || p.supplierPrice < filters.minPrice)) ||
+        (filters.maxPrice != null &&
+          (p.supplierPrice == null || p.supplierPrice > filters.maxPrice))
+      ) {
+        dropped.price++;
+        continue;
+      }
+      if (
+        filters.minOrders != null &&
+        p.ordersCount != null &&
+        this.ordersNumber(p.ordersCount) < filters.minOrders
+      ) {
+        dropped.orders++;
+        continue;
+      }
+      kept.push(p);
     }
-
-    if (filters.minRating != null) {
-      result = result.filter(
-        (p) =>
-          p.productRating != null && p.productRating! >= filters.minRating!,
-      );
-    }
-
-    if (filters.minPrice != null) {
-      result = result.filter(
-        (p) => p.supplierPrice != null && p.supplierPrice! >= filters.minPrice!,
-      );
-    }
-
-    if (filters.maxPrice != null) {
-      result = result.filter(
-        (p) => p.supplierPrice != null && p.supplierPrice! <= filters.maxPrice!,
-      );
-    }
-
-    if (filters.minOrders != null) {
-      result = result.filter(
-        (p) => this.ordersNumber(p.ordersCount) >= filters.minOrders!,
-      );
-    }
-
-    return result;
+    return { kept, dropped };
   }
 
   private async getClientForConfig(
@@ -318,14 +406,20 @@ export class ProductService {
     filters: ProductSearchFilters,
   ): Promise<PaginatedSearchResult> {
     let lastErr: any = null;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 3; i++) {
       try {
         return await client.searchProducts(apiConfigId, filters);
       } catch (err: any) {
         lastErr = err;
-        if (err?.message?.includes("access token") || err?.subCode) {
-          throw err;
-        }
+        const status = err?.status as number | undefined;
+        const transient =
+          status === 429 ||
+          (status != null && status >= 500) ||
+          (status == null &&
+            !err?.code &&
+            !err?.subCode &&
+            !/access token|keyword|required/i.test(err?.message ?? ""));
+        if (!transient) throw err; // bad params / auth / permissions: fail fast with the real message
         await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
       }
     }
@@ -351,9 +445,18 @@ export class ProductService {
 
   private ordersNumber(orders?: string | null): number {
     if (!orders) return 0;
-    const m = orders.match(/[\d,]+/);
+    const m = String(orders)
+      .replace(/,/g, "")
+      .match(/(\d+(?:\.\d+)?)\s*([kKmM万])?/);
     if (!m) return 0;
-    return parseInt(m[0].replace(/,/g, ""), 10) || 0;
+    const n = parseFloat(m[1]);
+    const unit = (m[2] ?? "").toLowerCase();
+    const mult =
+      unit === "k" ? 1_000
+      : unit === "m" ? 1_000_000
+      : m[2] === "万" ? 10_000
+      : 1;
+    return Math.round(n * mult) || 0;
   }
 
   private async createProduct(

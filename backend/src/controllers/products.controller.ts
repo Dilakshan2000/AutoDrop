@@ -158,27 +158,32 @@ export async function importProducts(req: Request, res: Response) {
         cancelSignal,
       });
 
+      // A user cancel is already stored as CANCELLED - keep it, just save the counts.
       await prisma.importJob.update({
         where: { id: job.id },
         data: {
-          status: "COMPLETED",
+          ...(result.cancelled ? {} : { status: "COMPLETED" }),
           completedAt: new Date(),
           importedCount: result.imported,
           duplicateCount: result.duplicates,
           failedCount: result.failed,
           retrievedCount: result.retrieved,
           processedCount: result.processed,
+          // Human-readable reason when fewer products than requested were imported
+          errorMessage: result.note ?? null,
         },
       });
     } catch (err: any) {
-      await prisma.importJob.update({
-        where: { id: job.id },
-        data: {
-          status: "FAILED",
-          completedAt: new Date(),
-          errorMessage: err.message,
-        },
-      });
+      await prisma.importJob
+        .update({
+          where: { id: job.id },
+          data: {
+            status: "FAILED",
+            completedAt: new Date(),
+            errorMessage: String(err?.message ?? err).slice(0, 500),
+          },
+        })
+        .catch((e) => console.error("Could not mark import job as failed:", e));
     }
   })().catch((err) => {
     // Background work must never become an unhandled rejection.

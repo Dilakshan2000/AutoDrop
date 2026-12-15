@@ -16,7 +16,7 @@ app.use(
   helmet({
     // This is a JSON API consumed cross-origin by the Vite SPA.
     crossOriginResourcePolicy: { policy: "cross-origin" },
-  })
+  }),
 );
 
 const allowedOrigins = env.FRONTEND_URL.split(",")
@@ -67,7 +67,7 @@ app.use(
     ],
     exposedHeaders: ["Content-Disposition"],
     optionsSuccessStatus: 204,
-  })
+  }),
 );
 
 app.use(express.json({ limit: "10mb" }));
@@ -93,14 +93,21 @@ app.use("/api", apiRoutes);
 app.use((req, res) => res.status(404).json({ error: "Not found" }));
 
 /* Error handler */
-app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-  console.error("Unhandled error:", err);
-  const status = err.status ?? 500;
-  res.status(status).json({
-    error: err.message ?? "Internal server error",
-    ...(env.NODE_ENV === "development" && { stack: err.stack }),
-  });
-});
+app.use(
+  (
+    err: any,
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ) => {
+    console.error("Unhandled error:", err);
+    const status = err.status ?? 500;
+    res.status(status).json({
+      error: err.message ?? "Internal server error",
+      ...(env.NODE_ENV === "development" && { stack: err.stack }),
+    });
+  },
+);
 
 async function pingDatabase(timeoutMs = 5000): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
@@ -110,7 +117,7 @@ async function pingDatabase(timeoutMs = 5000): Promise<boolean> {
       new Promise((_, reject) => {
         timer = setTimeout(
           () => reject(new Error("Database health check timed out")),
-          timeoutMs
+          timeoutMs,
         );
       }),
     ]);
@@ -127,6 +134,26 @@ async function start() {
   try {
     await prisma.$connect();
     console.log("✅ Database connection established");
+    // Jobs left PENDING/RUNNING by a crash or redeploy can never finish: close them
+    // so they do not stay "RUNNING" forever in the Importer table.
+    try {
+      const stale = await prisma.importJob.updateMany({
+        where: { status: { in: ["PENDING", "RUNNING"] } },
+        data: {
+          status: "FAILED",
+          completedAt: new Date(),
+          errorMessage:
+            "Interrupted by a server restart. Please run the import again.",
+        },
+      });
+      if (stale.count > 0)
+        console.log(`Closed ${stale.count} interrupted import job(s)`);
+    } catch (e) {
+      console.error(
+        "Could not clean up interrupted import jobs:",
+        (e as Error).message,
+      );
+    }
   } catch (err) {
     console.error("❌ Database connection failed:", (err as Error).message);
     process.exit(1);
@@ -135,7 +162,9 @@ async function start() {
   // Render assigns the port via PORT. Bind to 0.0.0.0 so the platform proxy
   // can reach the process.
   const server = app.listen(env.PORT, "0.0.0.0", () => {
-    console.log(`🚀 Backend listening on 0.0.0.0:${env.PORT} (${env.NODE_ENV})`);
+    console.log(
+      `🚀 Backend listening on 0.0.0.0:${env.PORT} (${env.NODE_ENV})`,
+    );
   });
 
   const shutdown = async (signal: string) => {
