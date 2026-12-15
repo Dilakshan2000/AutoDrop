@@ -2,36 +2,60 @@ import { prisma } from "../lib/prisma";
 import { createSystemLog } from "./logging";
 import { LogLevel } from "../types";
 
+/**
+ * CSV layout used for the ClickDrop / eBay uploader import:
+ *   Name, Supplier, Supplier Link, eBay Link, Image
+ * Every column is computed from the stored product.
+ */
 export const CSV_COLUMNS = [
-  { key: "productId", label: "Product ID" },
-  { key: "productTitle", label: "Product Title" },
-  { key: "productUrl", label: "Product URL" },
-  { key: "productImage", label: "Product Image" },
-  { key: "categoryName", label: "Category" },
-  { key: "supplierPrice", label: "Supplier Price" },
-  { key: "shippingPrice", label: "Shipping Price" },
-  { key: "totalCost", label: "Total Cost" },
-  { key: "currency", label: "Currency" },
-  { key: "productRating", label: "Rating" },
-  { key: "ordersCount", label: "Orders" },
-  { key: "shippingType", label: "Shipping Type" },
-  { key: "shippingMethod", label: "Shipping Method" },
-  { key: "destinationCountry", label: "Destination Country" },
-  { key: "estimatedDelivery", label: "Estimated Delivery" },
-  { key: "availableStock", label: "Stock" },
-  { key: "variants", label: "Variations" },
-  { key: "specifications", label: "Specifications" },
-  { key: "productDescription", label: "Description" },
-  { key: "importedAt", label: "Import Date" },
+  { key: "name", label: "Name" },
+  { key: "supplier", label: "Supplier" },
+  { key: "supplierLink", label: "Supplier Link" },
+  { key: "ebayLink", label: "eBay Link" },
+  { key: "image", label: "Image" },
 ] as const;
 
 export type CsvColumnKey = (typeof CSV_COLUMNS)[number]["key"];
 
+export const DEFAULT_CSV_COLUMNS: string[] = CSV_COLUMNS.map((c) => c.key);
+
+/** Keep only known columns; fall back to the full layout if none are valid. */
+export function sanitizeColumns(columns?: string[]): string[] {
+  const valid = (columns ?? []).filter((c) =>
+    CSV_COLUMNS.some((col) => col.key === c),
+  );
+  return valid.length ? valid : DEFAULT_CSV_COLUMNS;
+}
+
+const clean = (v: unknown): string =>
+  v == null ? "" : String(v).replace(/\s+/g, " ").trim();
+
+function columnValue(p: any, key: string): string {
+  switch (key) {
+    case "name":
+      return clean(p.productTitle);
+    case "supplier":
+      return "AliExpress";
+    case "supplierLink": {
+      // Canonical short item link, e.g. https://www.aliexpress.com/item/1000008098265.html
+      const id = clean(p.productId);
+      if (id) return `https://www.aliexpress.com/item/${id}.html`;
+      return clean(p.productUrl);
+    }
+    case "ebayLink":
+      return ""; // filled in later, once the item is listed on eBay
+    case "image": {
+      const img = clean(p.productImage);
+      return img.startsWith("//") ? `https:${img}` : img;
+    }
+    default:
+      return "";
+  }
+}
+
 export function escapeCsv(value: any): string {
   if (value === null || value === undefined) return "";
   let str = String(value);
-  // Preserve numeric price values as-is (no quotes needed unless they contain special chars)
-  if (/^-?\d+(\.\d+)?$/.test(str)) return str;
   if (
     str.includes(",") ||
     str.includes('"') ||
@@ -46,35 +70,19 @@ export function escapeCsv(value: any): string {
 
 export function productsToCsv(
   products: any[],
-  columns: string[] = CSV_COLUMNS.map((c) => c.key),
+  columns: string[] = DEFAULT_CSV_COLUMNS,
 ): string {
-  const header = columns
-    .map((c) => {
-      const col = CSV_COLUMNS.find((x) => x.key === c);
-      return escapeCsv(col?.label ?? c);
-    })
+  const cols = sanitizeColumns(columns);
+  const header = cols
+    .map((c) => escapeCsv(CSV_COLUMNS.find((x) => x.key === c)?.label ?? c))
     .join(",");
 
   const rows = products.map((p) =>
-    columns
-      .map((key) => {
-        let val = p[key];
-        if (key === "variants" || key === "specifications") {
-          val =
-            val == null ? ""
-            : typeof val === "string" ? val
-            : JSON.stringify(val);
-        }
-        if (key === "importedAt" && val) {
-          val = new Date(val).toISOString();
-        }
-        return escapeCsv(val);
-      })
-      .join(","),
+    cols.map((key) => escapeCsv(columnValue(p, key))).join(","),
   );
 
-  // Prepend UTF-8 BOM for Excel compatibility
-  return "\uFEFF" + [header, ...rows].join("\r\n");
+  // No BOM: the first header must be exactly "Name" for the importer to match it.
+  return [header, ...rows].join("\r\n");
 }
 
 export function generateFilename(prefix = "aliexpress_products"): string {

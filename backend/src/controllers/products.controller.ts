@@ -5,7 +5,7 @@ import { createSystemLog } from "../services/logging";
 import { prisma } from "../lib/prisma";
 import { LogLevel } from "../types";
 import {
-  CSV_COLUMNS,
+  sanitizeColumns,
   productsToCsv,
   generateFilename,
   createExportLog,
@@ -329,10 +329,7 @@ export async function exportProducts(req: Request, res: Response) {
   if (!products.length)
     return res.status(404).json({ error: "No products to export" });
 
-  const selectedColumns =
-    columns && columns.length ?
-      columns.filter((c) => CSV_COLUMNS.some((col) => col.key === c))
-    : CSV_COLUMNS.map((c) => c.key);
+  const selectedColumns = sanitizeColumns(columns);
 
   const csv = productsToCsv(products, selectedColumns);
   const filename = generateFilename();
@@ -371,10 +368,7 @@ export async function previewExport(req: Request, res: Response) {
     take: 10, // Preview first 10
   });
 
-  const selectedColumns =
-    columns && columns.length ?
-      columns.filter((c) => CSV_COLUMNS.some((col) => col.key === c))
-    : CSV_COLUMNS.map((c) => c.key);
+  const selectedColumns = sanitizeColumns(columns);
 
   const csv = productsToCsv(products, selectedColumns);
   return res.json({
