@@ -69,7 +69,7 @@ export function ImportedProductsPage() {
         return;
       }
       const ok = window.confirm(
-        `${check.duplicates} duplicate product(s) found (same photo or same title). Keep the oldest copy and delete the rest?`,
+        `${check.duplicates} duplicate product(s) found inside the same category (same photo or near-identical title). Keep the oldest copy and delete the rest?`,
       );
       if (!ok) return;
       const done = await removeDuplicates(false);

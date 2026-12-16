@@ -3,7 +3,7 @@ import { prisma } from "../lib/prisma";
 import { AliExpressClient } from "./aliexpress-client";
 import { createSystemLog } from "./logging";
 import { buildRelevanceMatcher } from "./relevance";
-import { DuplicateIndex } from "./dedupe";
+import { DuplicateIndex, groupKey } from "./dedupe";
 import { decrypt } from "../lib/encryption";
 import {
   AliExpressProduct,
@@ -141,6 +141,8 @@ export class ProductService {
     let stoppedEarly = false;
     // Everything this user already has (one query): itemId, title and photo keys.
     const known = new DuplicateIndex();
+    // Uniqueness is per category: the run's category id, or else its keyword.
+    const runGroup = groupKey(filters.keyword, filters.categoryId);
     const existingRows = await prisma.product.findMany({
       where: { importedById: userId },
       select: {
@@ -148,9 +150,16 @@ export class ProductService {
         productId: true,
         productTitle: true,
         productImage: true,
+        importJob: { select: { keyword: true, categoryId: true } },
       },
     });
-    for (const r of existingRows) known.add(r, r.id);
+    for (const r of existingRows) {
+      known.add(
+        r,
+        groupKey(r.importJob?.keyword, r.importJob?.categoryId),
+        r.id,
+      );
+    }
 
     const report = (): ImportProgress => ({
       jobId,
@@ -246,13 +255,13 @@ export class ProductService {
             duplicates++;
             continue;
           }
-          if (known.isClone(product)) {
+          if (known.isClone(product, runGroup)) {
             duplicates++;
             continue;
           }
           if (imported + toInsert.length >= requestedCount) continue;
 
-          known.add(product); // reserve so later rows in this run cannot repeat it
+          known.add(product, runGroup); // reserve so later rows in this run cannot repeat it
           toInsert.push(product);
         }
 

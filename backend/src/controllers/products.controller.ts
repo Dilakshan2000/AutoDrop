@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import crypto from "crypto";
-import { findDuplicateIds } from "../services/dedupe";
+import { findDuplicateIds, groupKey } from "../services/dedupe";
 import { ProductService } from "../services/product.service";
 import { createSystemLog } from "../services/logging";
 import { prisma } from "../lib/prisma";
@@ -632,7 +632,7 @@ export async function getDashboardStats(req: Request, res: Response) {
 }
 
 /**
- * Remove duplicate products (same photo / same title under different item ids).
+ * Remove duplicate products inside each category (same photo, same or near-same title under different item ids).
  * The OLDEST copy is kept. POST body { dryRun: true } only counts them.
  */
 export async function removeDuplicateProducts(req: Request, res: Response) {
@@ -648,9 +648,19 @@ export async function removeDuplicateProducts(req: Request, res: Response) {
       productId: true,
       productTitle: true,
       productImage: true,
+      importJob: { select: { keyword: true, categoryId: true } },
     },
   });
-  const dupes = findDuplicateIds(rows);
+  // Unique per category: the oldest copy inside each category stays
+  const dupes = findDuplicateIds(
+    rows.map((r) => ({
+      id: r.id,
+      productId: r.productId,
+      productTitle: r.productTitle,
+      productImage: r.productImage,
+      group: groupKey(r.importJob?.keyword, r.importJob?.categoryId),
+    })),
+  );
   if (dryRun || dupes.length === 0)
     return res.json({ duplicates: dupes.length, deleted: 0 });
 
