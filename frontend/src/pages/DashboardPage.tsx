@@ -1,15 +1,10 @@
 "use client";
 
-import * as React from "react";
+import { Link } from "react-router-dom";
 import { useDashboardStats } from "@/services/api-hooks";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { PageHeader } from "@/components/layout/PageHeader";
 import {
   Table,
   TableBody,
@@ -19,34 +14,32 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
-  AreaChart,
-  Area,
+  BarChart,
+  Bar,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  BarChart,
-  Bar,
 } from "recharts";
 import {
-  TrendingUp,
-  TrendingDown,
-  Package,
+  ArrowRight,
+  CircleDollarSign,
   FileSpreadsheet,
-  History,
-  Clock,
+  Package,
+  Star,
+  Truck,
+  CheckCircle2,
+  XCircle,
+  type LucideIcon,
 } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 export function DashboardPage() {
   const { data, isLoading } = useDashboardStats();
 
   if (isLoading) {
-    return (
-      <div className='flex h-full items-center justify-center text-muted-foreground'>
-        Loading dashboard...
-      </div>
-    );
+    return <DashboardSkeleton />;
   }
 
   const stats = data?.stats ?? {
@@ -64,117 +57,115 @@ export function DashboardPage() {
 
   return (
     <div className='space-y-6'>
-      <div className='flex flex-col md:flex-row md:items-center md:justify-between gap-4'>
-        <div>
-          <h1 className='text-2xl font-bold text-foreground'>Dashboard</h1>
-          <p className='text-muted-foreground'>
-            Overview of your imported products and import activity.
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        title='Dashboard'
+        description='Overview of your product research, imports and AliExpress API activity.'
+      />
 
-      {/* Stats row */}
-      <div className='grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-6'>
-        <StatCard
+      {/* KPI row */}
+      <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+        <KpiCard
           title='Total Products'
           value={stats.totalProducts}
           icon={Package}
-          trend={stats.totalProducts > 0 ? "+12%" : undefined}
-          trendPositive
+          tone='primary'
         />
-        <StatCard
+        <KpiCard
           title='Total Imported'
           value={stats.totalImported}
           icon={FileSpreadsheet}
-          trend={stats.totalImported > 0 ? "+8%" : undefined}
-          trendPositive
+          tone='info'
         />
-        <StatCard
+        <KpiCard
           title='Avg Rating'
           value={Number(stats.avgRating ?? 0).toFixed(1)}
-          suffix='/5'
-          icon={Clock}
-          trend={Number(stats.avgRating) > 0 ? "+0.3" : undefined}
-          trendPositive
+          suffix='/ 5'
+          icon={Star}
+          tone='warning'
         />
-        <StatCard
+        <KpiCard
           title='Avg Price'
           value={Number(stats.avgPrice ?? 0).toFixed(2)}
-          suffix=' USD'
-          icon={History}
-          trend={Number(stats.avgPrice) > 0 ? "-5%" : undefined}
-          trendPositive={false}
+          suffix='USD'
+          icon={CircleDollarSign}
+          tone='success'
         />
       </div>
 
-      <div className='grid grid-cols-1 lg:grid-cols-3 gap-6'>
-        {/* Left: charts */}
-        <div className='lg:col-span-2 space-y-6'>
+      <div className='grid grid-cols-1 gap-6 lg:grid-cols-3'>
+        {/* Rating distribution */}
+        <div className='lg:col-span-2'>
           <RatingDistributionChart data={ratingDistribution} />
-          <ActivityChart />
         </div>
 
-        {/* Right: quick stats */}
-        <div className='space-y-6'>
+        {/* Quick stats */}
+        <div className='space-y-4'>
           <QuickStatCard
             title='Free Shipping Products'
             value={stats.freeShippingProducts}
-            icon={TrendingUp}
+            icon={Truck}
             description='Products with free shipping to destination'
+            tone='primary'
           />
           <QuickStatCard
             title='API Requests (Success)'
             value={stats.successfulApiRequests}
-            icon={TrendingUp}
+            icon={CheckCircle2}
             description='Successful AliExpress API calls'
-            variant='success'
+            tone='success'
           />
           <QuickStatCard
             title='API Requests (Failed)'
             value={stats.failedApiRequests}
-            icon={TrendingDown}
+            icon={XCircle}
             description='Failed AliExpress API calls'
-            variant='destructive'
+            tone='danger'
           />
         </div>
       </div>
 
       {/* Recent imports */}
-      <div className='border bg-card rounded-lg shadow-sm'>
-        <div className='flex items-center justify-between p-6 border-b'>
-          <h2 className='text-lg font-semibold text-foreground'>
-            Recent Import Jobs
-          </h2>
-          <button className='text-sm text-primary hover:underline'>
-            View all
-          </button>
-        </div>
-        <div className='overflow-hidden'>
+      <Card className='overflow-hidden'>
+        <CardHeader className='flex flex-row items-center justify-between space-y-0 border-b border-border p-5'>
+          <div>
+            <CardTitle>Recent Import Jobs</CardTitle>
+            <p className='mt-1 text-sm text-muted-foreground'>
+              Your latest AliExpress product import batches
+            </p>
+          </div>
+          <Link
+            to='/history'
+            className='inline-flex items-center gap-1 rounded-md text-sm font-medium text-primary-text transition-colors hover:text-primary-active'>
+            View all <ArrowRight className='h-4 w-4' />
+          </Link>
+        </CardHeader>
+        <CardContent className='p-0'>
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className='w-32'>Job ID</TableHead>
+                <TableHead className='w-40'>Job ID</TableHead>
                 <TableHead>Keyword / Category</TableHead>
-                <TableHead className='text-center w-20'>Requested</TableHead>
-                <TableHead className='text-center w-20'>Imported</TableHead>
-                <TableHead className='text-center w-20'>Failed</TableHead>
-                <TableHead className='text-center w-32'>Status</TableHead>
-                <TableHead className='text-right w-48'>Created</TableHead>
+                <TableHead className='w-24 text-center'>Requested</TableHead>
+                <TableHead className='w-24 text-center'>Imported</TableHead>
+                <TableHead className='w-20 text-center'>Failed</TableHead>
+                <TableHead className='w-36 text-center'>Status</TableHead>
+                <TableHead className='w-36 text-right'>Created</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {recentImports.length === 0 ?
+              {recentImports.length === 0 ? (
                 <TableRow>
                   <TableCell
                     colSpan={7}
-                    className='text-center py-8 text-muted-foreground'>
+                    className='py-12 text-center text-muted-foreground'>
                     No import jobs yet. Start by researching and importing
                     products.
                   </TableCell>
                 </TableRow>
-              : recentImports.map((job) => (
+              ) : (
+                recentImports.map((job) => (
                   <TableRow key={job.id}>
-                    <TableCell className='font-mono text-xs text-muted-foreground'>
+                    <TableCell className='max-w-[160px] truncate font-mono text-xs text-muted-foreground'>
                       {job.id}
                     </TableCell>
                     <TableCell>
@@ -185,73 +176,72 @@ export function DashboardPage() {
                     <TableCell className='text-center text-muted-foreground'>
                       {job.requestedCount}
                     </TableCell>
-                    <TableCell className='text-center text-foreground'>
+                    <TableCell className='text-center font-medium text-foreground'>
                       {job.importedCount}
                     </TableCell>
                     <TableCell className='text-center text-muted-foreground'>
                       {job.failedCount}
                     </TableCell>
                     <TableCell className='text-center'>
-                      <Badge
-                        variant={
-                          job.status === "COMPLETED" ? "success" : "default"
-                        }>
-                        {job.status}
-                      </Badge>
+                      <StatusBadge status={job.status} />
                     </TableCell>
-                    <TableCell className='text-right text-muted-foreground text-sm'>
+                    <TableCell className='text-right text-sm text-muted-foreground'>
                       {new Date(job.createdAt).toLocaleDateString()}
                     </TableCell>
                   </TableRow>
                 ))
-              }
+              )}
             </TableBody>
           </Table>
-        </div>
-      </div>
+        </CardContent>
+      </Card>
     </div>
   );
 }
 
-function StatCard({
+const TONE_TILE: Record<string, string> = {
+  primary: "bg-primary/10 text-primary-text",
+  info: "bg-info-soft text-info-text",
+  success: "bg-success-soft text-success-text",
+  warning: "bg-warning-soft text-warning-text",
+  danger: "bg-danger-soft text-danger-text",
+};
+
+function KpiCard({
   title,
   value,
   suffix,
   icon: Icon,
-  trend,
-  trendPositive = true,
+  tone,
 }: {
   title: string;
   value: number | string;
   suffix?: string;
-  icon: React.ElementType;
-  trend?: string;
-  trendPositive?: boolean;
+  icon: LucideIcon;
+  tone: keyof typeof TONE_TILE;
 }) {
   return (
-    <Card>
-      <CardHeader className='flex flex-row items-center justify-between space-y-0 pb-2'>
-        <CardTitle className='text-sm font-medium text-muted-foreground'>
-          {title}
-        </CardTitle>
-        <Icon className='h-4 w-4 text-muted-foreground' />
-      </CardHeader>
-      <CardContent>
-        <div className='text-2xl font-bold text-foreground'>
-          {value}
-          {suffix ?? ""}
-        </div>
-        {trend && (
-          <p
-            className={
-              trendPositive ?
-                "text-xs mt-1 text-green-600"
-              : "text-xs mt-1 text-red-600"
-            }>
-            {trend} vs last month
+    <Card className='p-5'>
+      <div className='flex items-start justify-between gap-3'>
+        <div className='min-w-0'>
+          <p className='text-sm font-medium text-muted-foreground'>{title}</p>
+          <p className='mt-2 text-3xl font-bold tracking-tight text-foreground'>
+            {value}
+            {suffix && (
+              <span className='ml-1 text-sm font-medium text-muted-foreground'>
+                {suffix}
+              </span>
+            )}
           </p>
-        )}
-      </CardContent>
+        </div>
+        <div
+          className={cn(
+            "flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg",
+            TONE_TILE[tone]
+          )}>
+          <Icon className='h-5 w-5' aria-hidden='true' />
+        </div>
+      </div>
     </Card>
   );
 }
@@ -261,29 +251,30 @@ function QuickStatCard({
   value,
   icon: Icon,
   description,
-  variant = "default",
+  tone,
 }: {
   title: string;
   value: number;
-  icon: React.ElementType;
+  icon: LucideIcon;
   description: string;
-  variant?: "default" | "success" | "destructive";
+  tone: keyof typeof TONE_TILE;
 }) {
-  const variantColors: Record<string, string> = {
-    default: "text-foreground",
-    success: "text-green-600",
-    destructive: "text-red-600",
-  };
   return (
     <Card className='p-4'>
-      <div className='flex items-center justify-between'>
-        <div>
+      <div className='flex items-center justify-between gap-3'>
+        <div className='min-w-0'>
           <p className='text-sm text-muted-foreground'>{title}</p>
-          <p className='text-lg font-bold text-foreground'>{value}</p>
-          <p className='text-xs text-muted-foreground'>{description}</p>
+          <p className='mt-1 text-2xl font-bold tracking-tight text-foreground'>
+            {value}
+          </p>
+          <p className='mt-0.5 text-xs text-muted-foreground'>{description}</p>
         </div>
-        <div className='p-2 rounded-md bg-muted/50'>
-          <Icon className='h-5 w-5' style={{ color: variantColors[variant] }} />
+        <div
+          className={cn(
+            "flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg",
+            TONE_TILE[tone]
+          )}>
+          <Icon className='h-5 w-5' aria-hidden='true' />
         </div>
       </div>
     </Card>
@@ -297,86 +288,103 @@ function RatingDistributionChart({
 }) {
   const sorted = [...data].sort((a, b) => a.rating - b.rating);
   return (
-    <Card>
+    <Card className='h-full'>
       <CardHeader>
-        <CardTitle className='text-sm font-medium'>
-          Rating Distribution
-        </CardTitle>
-        <CardDescription className='text-xs'>
-          Products by star rating
-        </CardDescription>
+        <CardTitle>Rating Distribution</CardTitle>
+        <p className='text-sm text-muted-foreground'>
+          Imported products grouped by star rating
+        </p>
       </CardHeader>
       <CardContent>
-        <div className='h-64 w-full'>
-          <ResponsiveContainer width='100%' height='100%'>
-            <BarChart data={sorted}>
-              <CartesianGrid
-                strokeDasharray='3 3'
-                vertical={false}
-                className='stroke-[hsl(var(--border))]'
-              />
-              <XAxis
-                dataKey='rating'
-                label={{ value: "Rating", position: "bottom", offset: 0 }}
-              />
-              <YAxis hide />
-              <Tooltip />
-              <Bar
-                dataKey='count'
-                fill='var(--primary)'
-                radius={[4, 4, 0, 0]}
-              />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        {sorted.length === 0 ? (
+          <div className='flex h-64 flex-col items-center justify-center rounded-lg border border-dashed border-border bg-surface-secondary/50 text-center text-sm text-muted-foreground'>
+            No rating data yet.
+            <span className='mt-1 text-xs'>
+              Import products to see their rating distribution.
+            </span>
+          </div>
+        ) : (
+          <div className='h-64 w-full'>
+            <ResponsiveContainer width='100%' height='100%'>
+              <BarChart
+                data={sorted}
+                margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+                <CartesianGrid
+                  strokeDasharray='3 3'
+                  vertical={false}
+                  stroke='rgb(var(--border))'
+                />
+                <XAxis
+                  dataKey='rating'
+                  tick={{ fill: "rgb(var(--muted-foreground))", fontSize: 12 }}
+                  tickLine={false}
+                  axisLine={{ stroke: "rgb(var(--border))" }}
+                />
+                <YAxis
+                  tick={{ fill: "rgb(var(--muted-foreground))", fontSize: 12 }}
+                  tickLine={false}
+                  axisLine={false}
+                  allowDecimals={false}
+                />
+                <Tooltip
+                  cursor={{ fill: "rgb(var(--muted) / 0.6)" }}
+                  contentStyle={{
+                    background: "rgb(var(--card))",
+                    border: "1px solid rgb(var(--border))",
+                    borderRadius: 8,
+                    color: "rgb(var(--foreground))",
+                    fontSize: 12,
+                  }}
+                />
+                <Bar
+                  dataKey='count'
+                  name='Products'
+                  fill='rgb(var(--primary))'
+                  radius={[6, 6, 0, 0]}
+                  maxBarSize={48}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        )}
       </CardContent>
     </Card>
   );
 }
 
-function ActivityChart() {
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"];
-  const data = months.map((m) => ({
-    month: m,
-    imports: Math.floor(Math.random() * 20) + 5,
-    products: Math.floor(Math.random() * 50) + 10,
-  }));
+function DashboardSkeleton() {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className='text-sm font-medium'>Import Activity</CardTitle>
-        <CardDescription className='text-xs'>
-          Imports and products over time
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className='h-64 w-full'>
-          <ResponsiveContainer width='100%' height='100%'>
-            <AreaChart data={data}>
-              <defs>
-                <linearGradient id='colorImports' x1='0' y1='0' x2='0' y2='1'>
-                  <stop offset='5%' stopColor='#4ade80' stopOpacity={0.8} />
-                  <stop offset='95%' stopColor='#4ade80' stopOpacity={0} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid
-                strokeDasharray='3 3'
-                className='stroke-[hsl(var(--border))]'
-              />
-              <XAxis dataKey='month' />
-              <YAxis hide />
-              <Tooltip />
-              <Area
-                type='monotone'
-                dataKey='imports'
-                stroke='#4ade80'
-                fillOpacity={1}
-                fill='url(#colorImports)'
-              />
-            </AreaChart>
-          </ResponsiveContainer>
+    <div className='space-y-6'>
+      <div className='space-y-2'>
+        <div className='h-8 w-48 animate-pulse rounded-md bg-muted' />
+        <div className='h-4 w-80 max-w-full animate-pulse rounded-md bg-muted' />
+      </div>
+      <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+        {Array.from({ length: 4 }).map((_, i) => (
+          <Card key={i} className='p-5'>
+            <div className='h-4 w-24 animate-pulse rounded bg-muted' />
+            <div className='mt-3 h-8 w-20 animate-pulse rounded bg-muted' />
+          </Card>
+        ))}
+      </div>
+      <div className='grid grid-cols-1 gap-6 lg:grid-cols-3'>
+        <Card className='lg:col-span-2'>
+          <CardHeader>
+            <div className='h-5 w-40 animate-pulse rounded bg-muted' />
+          </CardHeader>
+          <CardContent>
+            <div className='h-64 w-full animate-pulse rounded-lg bg-muted' />
+          </CardContent>
+        </Card>
+        <div className='space-y-4'>
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Card key={i} className='p-4'>
+              <div className='h-4 w-32 animate-pulse rounded bg-muted' />
+              <div className='mt-2 h-7 w-16 animate-pulse rounded bg-muted' />
+            </Card>
+          ))}
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }

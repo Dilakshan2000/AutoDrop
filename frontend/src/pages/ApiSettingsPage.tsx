@@ -22,7 +22,52 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ShieldCheck, AlertTriangle, Link, RefreshCw } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/layout/PageHeader";
+import {
+  ShieldCheck,
+  AlertTriangle,
+  Link,
+  RefreshCw,
+  KeyRound,
+  Lock,
+  ListChecks,
+  Database,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+
+type BannerTone = "success" | "warning" | "danger" | "info" | "neutral";
+
+const BANNER_TONES: Record<
+  BannerTone,
+  { border: string; tile: string; icon: string }
+> = {
+  success: {
+    border: "border-l-success",
+    tile: "bg-success-soft text-success-text",
+    icon: "h-5 w-5 text-success",
+  },
+  warning: {
+    border: "border-l-warning",
+    tile: "bg-warning-soft text-warning-text",
+    icon: "h-5 w-5 text-warning",
+  },
+  danger: {
+    border: "border-l-danger",
+    tile: "bg-danger-soft text-danger-text",
+    icon: "h-5 w-5 text-danger",
+  },
+  info: {
+    border: "border-l-info",
+    tile: "bg-info-soft text-info-text",
+    icon: "h-5 w-5 text-info",
+  },
+  neutral: {
+    border: "border-l-border-strong",
+    tile: "bg-surface-secondary text-muted-foreground",
+    icon: "h-5 w-5 text-muted-foreground",
+  },
+};
 
 export function ApiSettingsPage() {
   const { toast } = useToast();
@@ -110,9 +155,14 @@ export function ApiSettingsPage() {
 
   // Clear oauthInProgress on mount (in case of page refresh during flow)
   React.useEffect(() => {
-    if (oauthInProgress && !searchParams.get("connected") && !searchParams.get("connect_error")) {
+    if (
+      oauthInProgress &&
+      !searchParams.get("connected") &&
+      !searchParams.get("connect_error")
+    ) {
       setOauthInProgress(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const authorize = async (appKey: string) => {
@@ -244,117 +294,162 @@ export function ApiSettingsPage() {
   };
 
   // Determine connection state from the dedicated status endpoint
-  const connectionState = status?.state ?? (config?.isAuthorized ? "authorized" : "not_authorized");
-  const connectionMessage = status?.message ?? (config?.isAuthorized ? "Connected to AliExpress" : "Not connected to AliExpress");
-  
+  const connectionState =
+    status?.state ?? (config?.isAuthorized ? "authorized" : "not_authorized");
+  const connectionMessage =
+    status?.message ??
+    (config?.isAuthorized ?
+      "Connected to AliExpress"
+    : "Not connected to AliExpress");
+
   const getStateLabel = () => {
     if (oauthInProgress) return "Authorizing with AliExpress...";
     switch (connectionState) {
-      case "authorized": return "API Connected";
-      case "expired": return "Token Expired — Refresh Available";
-      case "refresh_failed": return "Refresh Token Expired — Re-authorize Required";
-      case "connection_failed": return "Connection Failed";
-      case "not_authorized": return "API Not Authorized";
+      case "authorized":
+        return "API Connected";
+      case "expired":
+        return "Token Expired — Refresh Available";
+      case "refresh_failed":
+        return "Refresh Token Expired — Re-authorize Required";
+      case "connection_failed":
+        return "Connection Failed";
+      case "not_authorized":
+        return "API Not Authorized";
       case "not_configured":
-      default: return "API Not Configured";
+      default:
+        return "API Not Configured";
     }
   };
 
-  const getStateColor = () => {
-    if (oauthInProgress) return "border-blue-500";
+  const getTone = (): BannerTone => {
+    if (oauthInProgress) return "info";
     switch (connectionState) {
-      case "authorized": return "border-green-500";
-      case "expired": return "border-amber-500";
-      case "refresh_failed": return "border-red-500";
-      case "connection_failed": return "border-red-500";
-      case "not_authorized": return "border-amber-500";
+      case "authorized":
+        return "success";
+      case "expired":
+        return "warning";
+      case "refresh_failed":
+      case "connection_failed":
+        return "danger";
+      case "not_authorized":
+        return "warning";
       case "not_configured":
-      default: return "border-gray-400";
+      default:
+        return "neutral";
     }
   };
 
   const getStateIcon = () => {
+    const tone = BANNER_TONES[getTone()];
     if (oauthInProgress) {
-      return <RefreshCw className='h-5 w-5 text-blue-600 animate-spin' />;
+      return <RefreshCw className={cn(tone.icon, "animate-spin")} />;
     }
     switch (connectionState) {
       case "authorized":
-        return <ShieldCheck className='h-5 w-5 text-green-600' />;
+        return <ShieldCheck className={tone.icon} />;
       case "expired":
-        return <AlertTriangle className='h-5 w-5 text-amber-600' />;
       case "refresh_failed":
-        return <AlertTriangle className='h-5 w-5 text-red-600' />;
       case "connection_failed":
-        return <AlertTriangle className='h-5 w-5 text-red-600' />;
       case "not_authorized":
-        return <AlertTriangle className='h-5 w-5 text-amber-600' />;
       case "not_configured":
       default:
-        return <AlertTriangle className='h-5 w-5 text-gray-400' />;
+        return <AlertTriangle className={tone.icon} />;
     }
   };
 
+  const tone = BANNER_TONES[getTone()];
+
+  const canSave =
+    !configPending &&
+    Boolean(form.appKey) &&
+    Boolean(form.appSecret || config?.appSecretSet);
+
   return (
     <div className='space-y-6'>
-      <div className='flex flex-col md:flex-row md:items-center md:justify-between gap-4'>
-        <div>
-          <h1 className='text-2xl font-bold text-foreground'>API Settings</h1>
-          <p className='text-muted-foreground'>
-            Configure your AliExpress Open Platform credentials to search and
-            import products.
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        title='API Settings'
+        description='Configure your AliExpress Open Platform credentials to search and import products.'
+      />
 
       {/* Status banner */}
-      <Card className={`border-l-4 ${getStateColor()}`}>
-        <CardContent className='flex items-center gap-3'>
-          {getStateIcon()}
-          <div>
-            <p className='font-medium text-foreground'>{getStateLabel()}</p>
-            <p className='text-xs text-muted-foreground'>
-              {oauthInProgress ? "Redirecting to AliExpress for approval..." : connectionMessage}
-              {statusPending && !oauthInProgress && " • Checking..."}
-            </p>
+      <Card className={cn("overflow-hidden border-l-4", tone.border)}>
+        <CardContent className='flex flex-col gap-4 p-5 sm:flex-row sm:items-center'>
+          <div className='flex min-w-0 flex-1 items-center gap-3'>
+            <span
+              className={cn(
+                "flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl",
+                tone.tile,
+              )}>
+              {getStateIcon()}
+            </span>
+            <div className='min-w-0'>
+              <div className='flex flex-wrap items-center gap-2'>
+                <p className='font-semibold text-foreground'>
+                  {getStateLabel()}
+                </p>
+                {statusPending && !oauthInProgress && (
+                  <Badge variant='secondary'>Checking...</Badge>
+                )}
+              </div>
+              <p className='mt-0.5 text-sm text-muted-foreground'>
+                {oauthInProgress ?
+                  "Redirecting to AliExpress for approval..."
+                : connectionMessage}
+              </p>
+            </div>
           </div>
           {/* Refresh button for expired/failed states */}
-          {(connectionState === "expired" || connectionState === "refresh_failed") && !oauthInProgress && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => refreshToken(undefined, {
-                onSuccess: () => {
-                  toast({ title: "Refreshed", description: "Access token refreshed successfully." });
-                  refetchStatus();
-                  refetchConfig();
-                },
-                onError: (err) => {
-                  toast({ title: "Refresh failed", description: String(err), variant: "destructive" });
-                },
-              })}
-              disabled={refreshing}
-              className="ml-auto"
-            >
-              {refreshing ? (
-                <>
-                  <RefreshCw className='h-4 w-4 mr-2 animate-spin' /> Refreshing...
-                </>
-              ) : (
-                <>
-                  <RefreshCw className='h-4 w-4 mr-2' /> Refresh Token
-                </>
-              )}
-            </Button>
-          )}
+          {(connectionState === "expired" ||
+            connectionState === "refresh_failed") &&
+            !oauthInProgress && (
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={() =>
+                  refreshToken(undefined, {
+                    onSuccess: () => {
+                      toast({
+                        title: "Refreshed",
+                        description:
+                          "Access token refreshed successfully.",
+                      });
+                      refetchStatus();
+                      refetchConfig();
+                    },
+                    onError: (err) => {
+                      toast({
+                        title: "Refresh failed",
+                        description: String(err),
+                        variant: "destructive",
+                      });
+                    },
+                  })
+                }
+                disabled={refreshing}
+                className='sm:ml-auto'>
+                {refreshing ?
+                  <>
+                    <RefreshCw className='mr-2 h-4 w-4 animate-spin' />{" "}
+                    Refreshing...
+                  </>
+                : <>
+                    <RefreshCw className='mr-2 h-4 w-4' /> Refresh Token
+                  </>
+                }
+              </Button>
+            )}
         </CardContent>
       </Card>
 
-      <div className='grid grid-cols-1 lg:grid-cols-3 gap-6'>
+      <div className='grid grid-cols-1 gap-6 lg:grid-cols-3'>
         {/* Left: credentials form */}
-        <div className='lg:col-span-2 space-y-6'>
+        <div className='space-y-6 lg:col-span-2'>
           <Card>
             <CardHeader>
-              <CardTitle className='text-sm font-medium'>
+              <CardTitle className='flex items-center gap-2'>
+                <span className='flex h-7 w-7 items-center justify-center rounded-md bg-ali-soft text-ali-text'>
+                  <KeyRound className='h-4 w-4' aria-hidden='true' />
+                </span>
                 AliExpress Credentials
               </CardTitle>
               <CardDescription>
@@ -363,7 +458,7 @@ export function ApiSettingsPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className='space-y-4'>
-              <form className='space-y-4'>
+              <form className='space-y-5'>
                 <div className='space-y-2'>
                   <Label htmlFor='appKey'>App Key</Label>
                   <Input
@@ -388,46 +483,48 @@ export function ApiSettingsPage() {
                       setForm({ ...form, appSecret: e.target.value })
                     }
                     placeholder={
-                      config?.appSecretSet
-                        ? "Saved — leave blank to keep it"
+                      config?.appSecretSet ?
+                        "Saved — leave blank to keep it"
                       : "your_app_secret"
                     }
                     autoComplete='off'
                     disabled={configPending}
                   />
-                  <p className='text-xs text-muted-foreground'>
+                  <p className='flex items-center gap-1.5 text-xs text-muted-foreground'>
+                    <Lock className='h-3.5 w-3.5' aria-hidden='true' />
                     Encrypted using AES-256-GCM at rest.
                   </p>
                 </div>
 
-                <div className='flex gap-3 pt-2'>
+                <div className='flex flex-col gap-3 pt-1 sm:flex-row'>
                   <Button
                     type='button'
+                    variant='outline'
                     onClick={handleSaveOnly}
-                    disabled={saving || configPending || !form.appKey || (!form.appSecret && !config?.appSecretSet)}
+                    disabled={saving || !canSave}
                     className='flex-1'>
                     {saving ?
                       <>
-                        <RefreshCw className='h-4 w-4 mr-2 animate-spin' />{" "}
+                        <RefreshCw className='mr-2 h-4 w-4 animate-spin' />{" "}
                         Saving...
                       </>
                     : <>
-                        <ShieldCheck className='h-4 w-4 mr-2' /> Save Credentials
+                        <ShieldCheck className='mr-2 h-4 w-4' /> Save Credentials
                       </>
                     }
                   </Button>
                   <Button
                     type='button'
                     onClick={handleSaveAndAuthorize}
-                    disabled={gettingUrl || configPending || !form.appKey || (!form.appSecret && !config?.appSecretSet)}
+                    disabled={gettingUrl || !canSave}
                     className='flex-1'>
                     {gettingUrl ?
                       <>
-                        <RefreshCw className='h-4 w-4 mr-2 animate-spin' />{" "}
+                        <RefreshCw className='mr-2 h-4 w-4 animate-spin' />{" "}
                         Connecting...
                       </>
                     : <>
-                        <Link className='h-4 w-4 mr-2' /> Save &amp; Connect to
+                        <Link className='mr-2 h-4 w-4' /> Save &amp; Connect to
                         AliExpress
                       </>
                     }
@@ -439,25 +536,29 @@ export function ApiSettingsPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className='text-sm font-medium'>
+              <CardTitle className='flex items-center gap-2'>
+                <span className='flex h-7 w-7 items-center justify-center rounded-md bg-info-soft text-info-text'>
+                  <Link className='h-4 w-4' aria-hidden='true' />
+                </span>
                 Test Connection
               </CardTitle>
+              <CardDescription>
+                Verify your credentials can reach the AliExpress API.
+              </CardDescription>
             </CardHeader>
             <CardContent>
-              <p className='text-sm text-muted-foreground mb-4'>
-                Verify your credentials can reach the AliExpress API.
-              </p>
               <Button
+                variant='secondary'
                 onClick={handleTest}
                 disabled={testing || !config?.appKey}
-                className='w-full'>
+                className='w-full sm:w-auto'>
                 {testing ?
                   <>
-                    <RefreshCw className='h-4 w-4 mr-2 animate-spin' />{" "}
+                    <RefreshCw className='mr-2 h-4 w-4 animate-spin' />{" "}
                     Testing...
                   </>
                 : <>
-                    <ShieldCheck className='h-4 w-4 mr-2' /> Test Connection
+                    <ShieldCheck className='mr-2 h-4 w-4' /> Test Connection
                   </>
                 }
               </Button>
@@ -465,30 +566,49 @@ export function ApiSettingsPage() {
           </Card>
         </div>
 
-        {/* Right: callback info */}
-        <div className='lg:col-span-1 space-y-6'>
+        {/* Right: how to connect + config */}
+        <div className='space-y-6'>
           <Card>
             <CardHeader>
-              <CardTitle className='text-sm font-medium'>
-                How to connect
+              <CardTitle className='flex items-center gap-2'>
+                <span className='flex h-7 w-7 items-center justify-center rounded-md bg-success-soft text-success-text'>
+                  <ListChecks className='h-4 w-4' aria-hidden='true' />
+                </span>
+                How to Connect
               </CardTitle>
+              <CardDescription>
+                Follow these steps to authorize AutoDrop with AliExpress.
+              </CardDescription>
             </CardHeader>
             <CardContent className='space-y-4'>
-              <ol className='text-xs text-muted-foreground space-y-1 list-decimal list-inside'>
-                <li>Enter your App Key and App Secret</li>
-                <li>Click "Save Credentials" to store them securely</li>
-                <li>Click "Save &amp; Connect to AliExpress" to authorize</li>
-                <li>Log in and approve access on AliExpress</li>
-                <li>You return here and the status turns green</li>
+              <ol className='space-y-3'>
+                {[
+                  "Enter your App Key and App Secret from the AliExpress Open Platform console.",
+                  'Click "Save & Connect to AliExpress" to store them and authorize.',
+                  "Log in and approve access on AliExpress.",
+                  "You will return here automatically and the status turns green.",
+                ].map((step, index) => (
+                  <li key={step} className='flex gap-3'>
+                    <span
+                      className='mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary-text'
+                      aria-hidden='true'>
+                      {index + 1}
+                    </span>
+                    <span className='text-sm leading-5 text-muted-foreground'>
+                      {step}
+                    </span>
+                  </li>
+                ))}
               </ol>
-              <div className='bg-muted/50 rounded border p-3'>
-                <p className='text-xs font-semibold text-muted-foreground uppercase mb-1'>
+
+              <div className='rounded-lg border border-border bg-surface-secondary p-3'>
+                <p className='mb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground'>
                   Callback URL
                 </p>
-                <p className='text-xs break-all font-mono text-foreground'>
+                <p className='break-all font-mono text-xs text-foreground'>
                   {redirectUri}
                 </p>
-                <p className='text-[11px] text-muted-foreground mt-1'>
+                <p className='mt-1.5 text-[11px] leading-4 text-muted-foreground'>
                   This exact URL must be saved as the Callback URL in your
                   AliExpress app console.
                 </p>
@@ -498,13 +618,16 @@ export function ApiSettingsPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className='text-sm font-medium'>
+              <CardTitle className='flex items-center gap-2'>
+                <span className='flex h-7 w-7 items-center justify-center rounded-md bg-surface-secondary text-muted-foreground'>
+                  <Database className='h-4 w-4' aria-hidden='true' />
+                </span>
                 Current Config
               </CardTitle>
             </CardHeader>
-            <CardContent className='space-y-3'>
+            <CardContent className='space-y-0'>
               {configPending ?
-                <div className='h-24 flex items-center justify-center text-muted-foreground'>
+                <div className='flex h-24 items-center justify-center text-sm text-muted-foreground'>
                   Loading...
                 </div>
               : config ?
@@ -526,10 +649,7 @@ export function ApiSettingsPage() {
                     label='Authorized'
                     value={config.isAuthorized ? "Yes" : "No"}
                   />
-                  <ConfigRow
-                    label='API Status'
-                    value={config.apiStatus ?? "—"}
-                  />
+                  <ConfigRow label='API Status' value={config.apiStatus ?? "—"} />
                   <ConfigRow
                     label='Connection State'
                     value={status?.state ?? "unknown"}
@@ -549,11 +669,13 @@ export function ApiSettingsPage() {
                   {status?.lastSuccessfulRequest && (
                     <ConfigRow
                       label='Last Successful Request'
-                      value={new Date(status.lastSuccessfulRequest).toLocaleString()}
+                      value={new Date(
+                        status.lastSuccessfulRequest,
+                      ).toLocaleString()}
                     />
                   )}
                 </>
-              : <p className='text-xs text-muted-foreground'>
+              : <p className='text-sm text-muted-foreground'>
                   No configuration found.
                 </p>
               }
@@ -567,9 +689,11 @@ export function ApiSettingsPage() {
 
 function ConfigRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className='flex justify-between text-xs border-b pb-1'>
+    <div className='flex items-start justify-between gap-3 border-b border-border/70 py-2 text-xs last:border-b-0'>
       <span className='text-muted-foreground'>{label}</span>
-      <span className='font-mono text-foreground'>{value}</span>
+      <span className='max-w-[60%] break-all text-right font-mono text-foreground'>
+        {value}
+      </span>
     </div>
   );
 }

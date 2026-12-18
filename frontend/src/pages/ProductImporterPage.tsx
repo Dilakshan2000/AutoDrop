@@ -12,15 +12,16 @@ import { useToast } from "@/hooks/use-toast";
 import {
   Card,
   CardContent,
+  CardFooter,
   CardHeader,
   CardTitle,
-  CardFooter,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
-import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { PageHeader } from "@/components/layout/PageHeader";
 import {
   Table,
   TableBody,
@@ -30,9 +31,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Progress } from "@/components/ui/progress";
-import { Download, Play, StopCircle } from "lucide-react";
+import { Download, Play, StopCircle, RefreshCw } from "lucide-react";
 import type { ImportProductsInput } from "@/services/api-hooks";
 import type { ImportJobSummary } from "@/types";
+import { cn } from "@/lib/utils";
 
 const SHIPPING_TYPES: { value: "free" | "paid" | "any"; label: string }[] = [
   { value: "any", label: "Any Shipping" },
@@ -49,7 +51,11 @@ const RATING_OPTIONS = [
 
 export function ProductImporterPage() {
   const { toast } = useToast();
-  const { data: jobs, isPending: jobsPending } = useImportJobs(20, 0);
+  const {
+    data: jobs,
+    isPending: jobsPending,
+    refetch: refetchJobs,
+  } = useImportJobs(20, 0);
   const { mutate: importProducts, isPending: importing } = useImportProducts();
   const { mutate: cancelJob, isPending: cancelling } = useCancelImportJob();
 
@@ -107,28 +113,23 @@ export function ProductImporterPage() {
 
   return (
     <div className='space-y-6'>
-      <div className='flex flex-col md:flex-row md:items-center md:justify-between gap-4'>
-        <div>
-          <h1 className='text-2xl font-bold text-foreground'>
-            Product Importer
-          </h1>
-          <p className='text-muted-foreground'>
-            Bulk import up to 100 products with real-time progress tracking.
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        title='Product Importer'
+        description='Bulk import up to 100 products with real-time progress tracking.'
+      />
 
-      <div className='grid grid-cols-1 lg:grid-cols-4 gap-6'>
-        {/* Left: import form */}
-        <div className='lg:col-span-1 space-y-6'>
+      <div className='grid grid-cols-1 gap-6 lg:grid-cols-12'>
+        {/* Left: import configuration */}
+        <div className='space-y-5 lg:col-span-4'>
           <Card>
             <CardHeader>
-              <CardTitle className='text-sm font-medium'>
-                Start New Import
-              </CardTitle>
+              <CardTitle>Start New Import</CardTitle>
+              <p className='text-sm text-muted-foreground'>
+                Configure what to import from AliExpress
+              </p>
             </CardHeader>
-            <CardContent className='space-y-4'>
-              <form onSubmit={handleImport} className='space-y-4'>
+            <CardContent>
+              <form onSubmit={handleImport} className='space-y-5'>
                 <div className='space-y-2'>
                   <Label htmlFor='keyword'>Keyword</Label>
                   <Input
@@ -140,49 +141,60 @@ export function ProductImporterPage() {
                     placeholder='e.g. wireless earbuds'
                   />
                 </div>
-                <div className='space-y-2'>
-                  <Label htmlFor='shippingType'>Shipping Type</Label>
-                  <Select
-                    id='shippingType'
-                    value={filters.shippingType ?? "any"}
-                    onValueChange={(v) =>
-                      setFilters({ ...filters, shippingType: v as any })
-                    }
-                    options={SHIPPING_TYPES}
-                  />
-                </div>
-                <div className='grid grid-cols-2 gap-4'>
+
+                <div className='space-y-3'>
+                  <p className='text-xs font-semibold uppercase tracking-wider text-muted-foreground'>
+                    Supplier filters
+                  </p>
                   <div className='space-y-2'>
-                    <Label htmlFor='minPrice'>Min Price ($)</Label>
-                    <Input
-                      id='minPrice'
-                      type='number'
-                      value={filters.minPrice?.toString() ?? ""}
-                      onChange={(e) =>
-                        setFilters({
-                          ...filters,
-                          minPrice:
-                            e.target.value ? Number(e.target.value) : undefined,
-                        })
+                    <Label htmlFor='shippingType'>Shipping Type</Label>
+                    <Select
+                      id='shippingType'
+                      value={filters.shippingType ?? "any"}
+                      onValueChange={(v) =>
+                        setFilters({ ...filters, shippingType: v as any })
                       }
+                      options={SHIPPING_TYPES}
                     />
                   </div>
-                  <div className='space-y-2'>
-                    <Label htmlFor='maxPrice'>Max Price ($)</Label>
-                    <Input
-                      id='maxPrice'
-                      type='number'
-                      value={filters.maxPrice?.toString() ?? ""}
-                      onChange={(e) =>
-                        setFilters({
-                          ...filters,
-                          maxPrice:
-                            e.target.value ? Number(e.target.value) : undefined,
-                        })
-                      }
-                    />
+                  <div className='grid grid-cols-2 gap-3'>
+                    <div className='space-y-2'>
+                      <Label htmlFor='minPrice'>Min Price ($)</Label>
+                      <Input
+                        id='minPrice'
+                        type='number'
+                        value={filters.minPrice?.toString() ?? ""}
+                        onChange={(e) =>
+                          setFilters({
+                            ...filters,
+                            minPrice:
+                              e.target.value ?
+                                Number(e.target.value)
+                              : undefined,
+                          })
+                        }
+                      />
+                    </div>
+                    <div className='space-y-2'>
+                      <Label htmlFor='maxPrice'>Max Price ($)</Label>
+                      <Input
+                        id='maxPrice'
+                        type='number'
+                        value={filters.maxPrice?.toString() ?? ""}
+                        onChange={(e) =>
+                          setFilters({
+                            ...filters,
+                            maxPrice:
+                              e.target.value ?
+                                Number(e.target.value)
+                              : undefined,
+                          })
+                        }
+                      />
+                    </div>
                   </div>
                 </div>
+
                 <div className='space-y-2'>
                   <Label htmlFor='requestedCount'>Number to Import</Label>
                   <Input
@@ -205,6 +217,7 @@ export function ProductImporterPage() {
                     Max 100 products per import
                   </p>
                 </div>
+
                 <Button
                   type='submit'
                   disabled={importing || !filters.keyword}
@@ -212,7 +225,7 @@ export function ProductImporterPage() {
                   {importing ?
                     "Importing..."
                   : <>
-                      <Play className='h-4 w-4 mr-2' /> Start Import
+                      <Play className='mr-2 h-4 w-4' /> Start Import
                     </>
                   }
                 </Button>
@@ -222,11 +235,12 @@ export function ProductImporterPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className='text-sm font-medium'>
-                Quick Filters
-              </CardTitle>
+              <CardTitle>Quick Filters</CardTitle>
+              <p className='text-sm text-muted-foreground'>
+                Narrow down results by quality
+              </p>
             </CardHeader>
-            <CardContent className='space-y-3'>
+            <CardContent className='space-y-4'>
               <div className='space-y-2'>
                 <Label htmlFor='minRating'>Min Rating</Label>
                 <Select
@@ -261,7 +275,7 @@ export function ProductImporterPage() {
         </div>
 
         {/* Right: active job + history */}
-        <div className='lg:col-span-3 space-y-6'>
+        <div className='space-y-6 lg:col-span-8'>
           {activeJob ?
             <ActiveJobCard
               job={activeJob}
@@ -270,87 +284,83 @@ export function ProductImporterPage() {
             />
           : <EmptyImportCard />}
 
-          <Card>
-            <CardHeader className='flex items-center justify-between'>
-              <CardTitle className='text-sm font-medium'>
-                Import History
-              </CardTitle>
-              <Button variant='ghost' size='sm'>
-                Refresh
+          <Card className='overflow-hidden'>
+            <CardHeader className='flex flex-row items-center justify-between space-y-0 border-b border-border'>
+              <div>
+                <CardTitle>Import History</CardTitle>
+                <p className='mt-1 text-sm text-muted-foreground'>
+                  Recent import jobs and their progress
+                </p>
+              </div>
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={() => refetchJobs()}>
+                <RefreshCw className='mr-2 h-4 w-4' /> Refresh
               </Button>
             </CardHeader>
-            <CardContent>
-              {jobsPending ?
-                <div className='h-32 flex items-center justify-center text-muted-foreground'>
-                  Loading...
+            <CardContent className='p-0'>
+              {jobsPending ? (
+                <div className='space-y-3 p-5'>
+                  {Array.from({ length: 3 }).map((_, i) => (
+                    <div
+                      key={i}
+                      className='h-10 w-full animate-pulse rounded-lg bg-muted'
+                    />
+                  ))}
                 </div>
-              : jobs?.jobs?.length === 0 ?
-                <div className='h-32 flex items-center justify-center text-muted-foreground'>
-                  No import jobs yet.
+              ) : jobs?.jobs?.length === 0 ? (
+                <div className='flex h-32 flex-col items-center justify-center gap-1 text-muted-foreground'>
+                  <Download className='h-6 w-6 opacity-50' />
+                  <span className='text-sm'>No import jobs yet.</span>
                 </div>
-              : <div className='overflow-auto'>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead className='w-48'>Job ID</TableHead>
-                        <TableHead>Keyword</TableHead>
-                        <TableHead className='text-right w-20'>
-                          Requested
-                        </TableHead>
-                        <TableHead className='text-right w-20'>
-                          Imported
-                        </TableHead>
-                        <TableHead className='text-right w-20'>
-                          Failed
-                        </TableHead>
-                        <TableHead className='w-40'>Status</TableHead>
-                        <TableHead className='text-right w-48'>
-                          Created
-                        </TableHead>
+              ) : (
+                <Table className='min-w-[760px]'>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className='w-44'>Job ID</TableHead>
+                      <TableHead>Keyword</TableHead>
+                      <TableHead className='w-24 text-right'>Requested</TableHead>
+                      <TableHead className='w-24 text-right'>Imported</TableHead>
+                      <TableHead className='w-20 text-right'>Failed</TableHead>
+                      <TableHead className='w-40'>Status</TableHead>
+                      <TableHead className='w-32 text-right'>Created</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(jobs?.jobs ?? []).map((job) => (
+                      <TableRow key={job.id}>
+                        <TableCell className='max-w-[180px] truncate font-mono text-xs text-muted-foreground'>
+                          {job.id}
+                        </TableCell>
+                        <TableCell className='text-sm font-medium text-foreground'>
+                          {job.keyword ?? job.categoryName ?? "—"}
+                        </TableCell>
+                        <TableCell className='text-right text-muted-foreground'>
+                          {job.requestedCount}
+                        </TableCell>
+                        <TableCell className='text-right font-medium text-foreground'>
+                          {job.importedCount}
+                        </TableCell>
+                        <TableCell className='text-right text-muted-foreground'>
+                          {job.failedCount}
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge status={job.status} />
+                          {job.errorMessage && (
+                            <p className='mt-1 max-w-xs text-xs text-danger-text'>
+                              {job.errorMessage}
+                            </p>
+                          )}
+                        </TableCell>
+                        <TableCell className='text-right text-xs text-muted-foreground'>
+                          {new Date(job.createdAt).toLocaleDateString()}
+                        </TableCell>
                       </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {(jobs?.jobs ?? []).map((job) => (
-                        <TableRow key={job.id}>
-                          <TableCell className='font-mono text-xs text-muted-foreground'>
-                            {job.id}
-                          </TableCell>
-                          <TableCell className='text-sm'>
-                            {job.keyword ?? job.categoryName ?? "—"}
-                          </TableCell>
-                          <TableCell className='text-right text-muted-foreground'>
-                            {job.requestedCount}
-                          </TableCell>
-                          <TableCell className='text-right text-foreground'>
-                            {job.importedCount}
-                          </TableCell>
-                          <TableCell className='text-right text-muted-foreground'>
-                            {job.failedCount}
-                          </TableCell>
-                          <TableCell>
-                            <Badge
-                              variant={
-                                job.status === "COMPLETED" ?
-                                  "success"
-                                : "default"
-                              }>
-                              {job.status}
-                            </Badge>
-                            {job.errorMessage && (
-                              <p className='mt-1 max-w-xs text-xs text-muted-foreground'>
-                                {job.errorMessage}
-                              </p>
-                            )}
-                          </TableCell>
-                          <TableCell className='text-right text-xs text-muted-foreground'>
-                            {new Date(job.createdAt).toLocaleDateString()}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              }
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
             </CardContent>
           </Card>
         </div>
@@ -388,56 +398,51 @@ function ActiveJobCard({
     : job.status === "RUNNING" ?
       `Checked ${job.retrievedCount} results · ${job.importedCount} of ${job.requestedCount} imported`
     : `${job.importedCount} of ${job.requestedCount} imported`;
-  const statusColors: Record<string, string> = {
-    PENDING: "text-muted-foreground",
-    RUNNING: "text-primary",
-    COMPLETED: "text-green-600",
-    FAILED: "text-red-600",
-    CANCELLED: "text-amber-600",
-  };
 
   return (
-    <Card className='border-l-4 border-primary'>
-      <CardHeader className='flex items-center justify-between'>
+    <Card className='overflow-hidden border-t-2 border-t-primary'>
+      <CardHeader className='flex flex-row items-center justify-between space-y-0 border-b border-border'>
         <div className='flex items-center gap-3'>
-          <Download className='h-5 w-5 text-primary' />
+          <div className='flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary-text'>
+            <Download className='h-5 w-5' aria-hidden='true' />
+          </div>
           <div>
-            <CardTitle className='text-sm font-medium'>Active Import</CardTitle>
-            <span className='text-xs text-muted-foreground'>{job.status}</span>
+            <CardTitle>Active Import</CardTitle>
+            <p className='mt-0.5 text-xs text-muted-foreground'>
+              {isActive ? "Processing in real time" : "Import finished"}
+            </p>
           </div>
         </div>
-        <Badge variant='default' style={{ color: statusColors[job.status] }}>
-          {job.status}
-        </Badge>
+        <StatusBadge status={job.status} />
       </CardHeader>
-      <CardContent className='space-y-4'>
+      <CardContent className='space-y-5 pt-5'>
         <div className='space-y-2'>
           <div className='flex items-center justify-between text-sm'>
             <span className='text-muted-foreground'>Progress</span>
-            <span className='font-medium'>{percent}%</span>
+            <span className='font-semibold text-foreground'>{percent}%</span>
           </div>
           <Progress value={percent} />
           <p className='text-xs text-muted-foreground'>{stage}</p>
         </div>
-        <div className='grid grid-cols-3 gap-4 text-center'>
+        <div className='grid grid-cols-3 gap-3'>
           <StatMini
             label='Imported'
             value={job.importedCount}
-            color='text-green-600'
+            className='bg-success-soft/60 text-success-text'
           />
           <StatMini
             label='Duplicates'
-            value={job.duplicateCount}
-            color='text-amber-600'
+            value={job.duplicateCount ?? 0}
+            className='bg-warning-soft/60 text-warning-text'
           />
           <StatMini
             label='Failed'
             value={job.failedCount}
-            color='text-red-600'
+            className='bg-danger-soft/60 text-danger-text'
           />
         </div>
         {job.errorMessage && (
-          <div className='p-3 rounded bg-destructive/10 border border-destructive/20 text-destructive text-sm'>
+          <div className='rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-text'>
             {job.errorMessage}
           </div>
         )}
@@ -451,7 +456,7 @@ function ActiveJobCard({
           {isCancelling ?
             "Cancelling..."
           : <>
-              <StopCircle className='h-4 w-4 mr-2' /> Cancel Import
+              <StopCircle className='mr-2 h-4 w-4' /> Cancel Import
             </>
           }
         </Button>
@@ -463,28 +468,30 @@ function ActiveJobCard({
 function StatMini({
   label,
   value,
-  color,
+  className,
 }: {
   label: string;
   value: number;
-  color: string;
+  className?: string;
 }) {
   return (
-    <div>
-      <div className='text-xs text-muted-foreground'>{label}</div>
-      <div className='text-lg font-bold' style={{ color }}>
-        {value}
-      </div>
+    <div className={cn("rounded-lg px-3 py-3 text-center", className)}>
+      <div className='text-xs font-medium opacity-80'>{label}</div>
+      <div className='mt-1 text-xl font-bold tracking-tight'>{value}</div>
     </div>
   );
 }
 
 function EmptyImportCard() {
   return (
-    <Card className='h-96 flex flex-col items-center justify-center text-muted-foreground'>
-      <Download className='h-12 w-12 mb-3 opacity-50' />
-      <h3 className='font-medium text-foreground'>No active import</h3>
-      <p className='text-xs mt-1'>
+    <Card className='flex min-h-[260px] flex-col items-center justify-center border-dashed border-border-strong bg-card text-center'>
+      <div className='flex h-12 w-12 items-center justify-center rounded-xl bg-surface-secondary text-muted-foreground'>
+        <Download className='h-6 w-6' aria-hidden='true' />
+      </div>
+      <h3 className='mt-4 text-base font-semibold text-foreground'>
+        No active import
+      </h3>
+      <p className='mt-1 max-w-xs text-sm text-muted-foreground'>
         Start a bulk import from the left panel to track progress here.
       </p>
     </Card>

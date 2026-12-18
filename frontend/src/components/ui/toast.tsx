@@ -32,32 +32,35 @@ const Toast = React.forwardRef<HTMLDivElement, ToastProps>(
       <div
         ref={ref}
         data-state={open ? "open" : "closed"}
-        role="status"
+        role='status'
         className={cn(
-          "group pointer-events-auto relative flex w-full items-start justify-between space-x-4 overflow-hidden rounded-md border bg-background p-4 pr-8 text-foreground shadow-lg transition-all animate-in fade-in-0 slide-in-from-bottom-4",
+          "group pointer-events-auto relative flex w-full items-start justify-between space-x-4 overflow-hidden rounded-xl border border-border bg-card p-4 pr-10 text-card-foreground shadow-pop transition-all animate-in fade-in-0 slide-in-from-bottom-3",
           {
-            "border-l-4 border-ds-green": variant === "success",
-            "border-l-4 border-destructive": variant === "destructive",
+            "border-l-4 border-l-success": variant === "success",
+            "border-l-4 border-l-danger": variant === "destructive",
+            "border-l-4 border-l-primary": variant === "default",
           },
           className
         )}
-        {...props}
-      >
-        <div className="grid gap-1">
-          {title && <div className="text-sm font-semibold">{title}</div>}
+        {...props}>
+        <div className='grid gap-1'>
+          {title && (
+            <div className='text-sm font-semibold text-card-foreground'>
+              {title}
+            </div>
+          )}
           {description && (
-            <div className="text-sm text-muted-foreground">{description}</div>
+            <div className='text-sm text-muted-foreground'>{description}</div>
           )}
           {children}
         </div>
         {action}
         <button
-          type="button"
-          aria-label="Dismiss notification"
-          className="absolute right-2 top-2 rounded-md p-1 text-foreground/50 opacity-70 transition-opacity hover:text-foreground hover:opacity-100 focus:outline-none focus:ring-2 group-hover:opacity-100"
-          onClick={() => onOpenChange?.(false)}
-        >
-          <X className="h-4 w-4" />
+          type='button'
+          aria-label='Dismiss notification'
+          className='absolute right-2 top-2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+          onClick={() => onOpenChange?.(false)}>
+          <X className='h-4 w-4' />
         </button>
       </div>
     );

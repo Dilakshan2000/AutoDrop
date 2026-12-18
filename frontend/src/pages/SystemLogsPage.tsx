@@ -2,21 +2,31 @@
 
 import * as React from "react";
 import { useSystemLogs } from "@/services/api-hooks";
+import { Card, CardContent } from "@/components/ui/card";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { PageHeader } from "@/components/layout/PageHeader";
 import {
-  Card,
-  CardContent,
-} from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
-import { Activity, RefreshCw } from "lucide-react";
+import { Activity, RefreshCw, ScrollText } from "lucide-react";
 
 export function SystemLogsPage() {
   const [level, setLevel] = React.useState("");
   const [source, setSource] = React.useState("");
-  const { data, isPending } = useSystemLogs({ limit: 50, offset: 0, level: level || undefined, source: source || undefined });
+  const { data, isPending, refetch } = useSystemLogs({
+    limit: 50,
+    offset: 0,
+    level: level || undefined,
+    source: source || undefined,
+  });
 
   const logs = data?.logs ?? [];
   const total = data?.total ?? 0;
@@ -25,89 +35,118 @@ export function SystemLogsPage() {
   const sources = ["api-client", "import-job", "csv-export", "settings", "auth"];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-foreground">System Logs</h1>
-          <p className="text-muted-foreground">View system activity and debug information.</p>
-        </div>
-      </div>
+    <div className='space-y-6'>
+      <PageHeader
+        title='System Logs'
+        description='View system activity and debug information.'
+        actions={
+          <Button variant='outline' size='sm' onClick={() => refetch()}>
+            <RefreshCw className='mr-2 h-4 w-4' /> Refresh
+          </Button>
+        }
+      />
 
       {/* Filters */}
       <Card>
-        <CardContent className="p-4">
-          <div className="flex flex-col sm:flex-row gap-4 items-end sm:items-center">
-            <div className="relative flex-1 sm:w-64">
-              <Activity className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+        <CardContent className='p-4'>
+          <div className='flex flex-col gap-3 lg:flex-row lg:items-center'>
+            <div className='relative w-full lg:max-w-xs lg:flex-1'>
+              <Activity
+                className='pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground'
+                aria-hidden='true'
+              />
               <Input
-                placeholder="Search logs..."
-                className="pl-9"
+                aria-label='Search logs'
+                placeholder='Search logs...'
+                className='pl-9'
               />
             </div>
-            <Select
-              value={level}
-              onValueChange={setLevel}
-              placeholder="All levels"
-              options={levels.map((l) => ({ value: l, label: l }))}
-            />
-            <Select
-              value={source}
-              onValueChange={setSource}
-              placeholder="All sources"
-              options={sources.map((s) => ({ value: s, label: s }))}
-            />
-            <Button variant="outline" size="sm">
-              <RefreshCw className="h-4 w-4 mr-2" /> Refresh
-            </Button>
+            <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 lg:flex lg:items-center'>
+              <div className='sm:w-44'>
+                <Select
+                  aria-label='Filter by level'
+                  value={level}
+                  onValueChange={setLevel}
+                  placeholder='All levels'
+                  options={levels.map((l) => ({ value: l, label: l }))}
+                />
+              </div>
+              <div className='sm:w-48'>
+                <Select
+                  aria-label='Filter by source'
+                  value={source}
+                  onValueChange={setSource}
+                  placeholder='All sources'
+                  options={sources.map((s) => ({ value: s, label: s }))}
+                />
+              </div>
+            </div>
           </div>
         </CardContent>
       </Card>
 
-      <div className="overflow-auto">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-20">Level</TableHead>
-              <TableHead>Message</TableHead>
-              <TableHead className="w-32">Source</TableHead>
-              <TableHead className="text-right w-48">Time</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {isPending && (
+      <Card className='overflow-hidden'>
+        <CardContent className='p-0'>
+          <Table className='min-w-[760px]'>
+            <TableHeader>
               <TableRow>
-                <TableCell colSpan={4} className="text-center py-8 text-muted-foreground">
-                  Loading logs...
-                </TableCell>
+                <TableHead className='w-28'>Level</TableHead>
+                <TableHead className='min-w-[280px]'>Message</TableHead>
+                <TableHead className='w-36'>Source</TableHead>
+                <TableHead className='w-48 text-right'>Time</TableHead>
               </TableRow>
-            )}
-            {logs.length === 0 && !isPending && (
-              <TableRow>
-                <TableCell colSpan={4} className="text-center py-8 text-muted-foreground">
-                  No logs found.
-                </TableCell>
-              </TableRow>
-            )}
-            {logs.map((log) => (
-              <TableRow key={log.id}>
-                <TableCell className="font-medium">
-                  <Badge variant={log.level === "ERROR" ? "destructive" : log.level === "WARN" ? "warning" : "default"}>
-                    {log.level}
-                  </Badge>
-                </TableCell>
-                <TableCell className="text-sm text-foreground break-words">{log.message}</TableCell>
-                <TableCell className="text-xs text-muted-foreground font-mono">{log.source ?? "—"}</TableCell>
-                <TableCell className="text-right text-xs text-muted-foreground">
-                  {new Date(log.createdAt).toLocaleString()}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
+            </TableHeader>
+            <TableBody>
+              {isPending &&
+                Array.from({ length: 6 }).map((_, i) => (
+                  <TableRow key={`skeleton-${i}`}>
+                    <TableCell colSpan={4}>
+                      <div className='h-8 w-full animate-pulse rounded-lg bg-muted' />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              {logs.length === 0 && !isPending && (
+                <TableRow>
+                  <TableCell colSpan={4} className='py-16 text-center'>
+                    <div className='flex flex-col items-center gap-2 text-muted-foreground'>
+                      <div className='flex h-12 w-12 items-center justify-center rounded-xl bg-surface-secondary'>
+                        <ScrollText className='h-6 w-6 opacity-60' />
+                      </div>
+                      <span className='text-sm font-medium text-foreground'>
+                        No logs found
+                      </span>
+                      <span className='text-xs text-muted-foreground'>
+                        Try adjusting the level or source filters.
+                      </span>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              )}
+              {logs.map((log) => (
+                <TableRow key={log.id}>
+                  <TableCell>
+                    <StatusBadge status={log.level} />
+                  </TableCell>
+                  <TableCell className='text-sm text-foreground'>
+                    <span className='break-words'>{log.message}</span>
+                  </TableCell>
+                  <TableCell className='font-mono text-xs text-muted-foreground'>
+                    {log.source ?? "—"}
+                  </TableCell>
+                  <TableCell className='text-right text-xs text-muted-foreground'>
+                    {new Date(log.createdAt).toLocaleString()}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
 
-      <div className="text-xs text-muted-foreground">
-        Showing {logs.length} of {total} log entries
+      <div className='text-xs text-muted-foreground'>
+        Showing{" "}
+        <span className='font-medium text-foreground'>{logs.length}</span> of{" "}
+        <span className='font-medium text-foreground'>{total}</span> log entries
       </div>
     </div>
   );

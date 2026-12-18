@@ -11,6 +11,7 @@ import {
   useNavigate,
 } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Boxes } from "lucide-react";
 import { api } from "@/services/api";
 import { useMe } from "@/services/api-hooks";
 import { MainLayout } from "@/components/layout/MainLayout";
@@ -98,6 +99,54 @@ function useRegister() {
   });
 }
 
+function AuthShell({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className='relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4 py-10'>
+      <div
+        aria-hidden='true'
+        className='pointer-events-none absolute -left-32 -top-32 h-80 w-80 rounded-full bg-primary/10 blur-3xl'
+      />
+      <div
+        aria-hidden='true'
+        className='pointer-events-none absolute -bottom-40 -right-24 h-96 w-96 rounded-full bg-info/10 blur-3xl'
+      />
+      <div className='relative w-full max-w-md'>
+        <div className='mb-6 flex items-center justify-center gap-3'>
+          <div className='flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm'>
+            <Boxes className='h-6 w-6' aria-hidden='true' />
+          </div>
+          <div>
+            <div className='text-xl font-bold tracking-tight text-foreground'>
+              Auto<span className='text-primary-text'>Drop</span>
+            </div>
+            <div className='text-xs text-muted-foreground'>
+              Dropshipping Research Suite
+            </div>
+          </div>
+        </div>
+
+        <div className='rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-soft sm:p-8'>
+          <div className='mb-6 space-y-1.5'>
+            <h1 className='text-2xl font-semibold tracking-tight text-foreground'>
+              {title}
+            </h1>
+            <p className='text-sm text-muted-foreground'>{description}</p>
+          </div>
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function LoginPage() {
   const { mutate: login, isPending } = useLogin();
   const { toast } = useToast();
@@ -134,47 +183,45 @@ function LoginPage() {
   }
 
   return (
-    <div className='flex h-screen items-center justify-center bg-background px-4'>
-      <div className='mx-auto max-w-md'>
-        <div className='rounded-lg border bg-card text-card-foreground shadow-sm p-6'>
-          <div className='space-y-1 mb-6'>
-            <h2 className='text-2xl font-bold text-foreground'>Welcome back</h2>
-            <p className='text-sm text-muted-foreground'>
-              Enter your credentials below
-            </p>
-          </div>
-          <div className='space-y-4'>
-            <form onSubmit={handleSubmit} className='space-y-4'>
-              <div className='space-y-2'>
-                <Label htmlFor='email'>Email</Label>
-                <Input
-                  id='email'
-                  type='email'
-                  name='email'
-                  required
-                  placeholder='you@example.com'
-                />
-              </div>
-              <div className='space-y-2'>
-                <Label htmlFor='password'>Password</Label>
-                <Input id='password' type='password' name='password' required />
-              </div>
-              <Button type='submit' disabled={isPending} className='w-full'>
-                Sign in
-              </Button>
-            </form>
-          </div>
-          <div className='mt-4 text-center'>
-            Don't have an account?{" "}
-            <Link
-              to='/register'
-              className='text-primary underline-offset-4 hover:underline'>
-              Register
-            </Link>
-          </div>
+    <AuthShell
+      title='Welcome back'
+      description='Sign in to your AutoDrop workspace to continue researching and importing products.'>
+      <form onSubmit={handleSubmit} className='space-y-4'>
+        <div className='space-y-2'>
+          <Label htmlFor='email'>Email</Label>
+          <Input
+            id='email'
+            type='email'
+            name='email'
+            required
+            autoComplete='email'
+            placeholder='you@example.com'
+          />
         </div>
+        <div className='space-y-2'>
+          <Label htmlFor='password'>Password</Label>
+          <Input
+            id='password'
+            type='password'
+            name='password'
+            required
+            autoComplete='current-password'
+            placeholder='••••••••'
+          />
+        </div>
+        <Button type='submit' disabled={isPending} className='w-full'>
+          {isPending ? "Signing in..." : "Sign in"}
+        </Button>
+      </form>
+      <div className='mt-6 text-center text-sm text-muted-foreground'>
+        Don't have an account?{" "}
+        <Link
+          to='/register'
+          className='font-medium text-primary-text underline-offset-4 hover:text-primary-active hover:underline'>
+          Register
+        </Link>
       </div>
-    </div>
+    </AuthShell>
   );
 }
 
@@ -215,52 +262,54 @@ function RegisterPage() {
   }
 
   return (
-    <div className='flex h-screen items-center justify-center bg-background px-4'>
-      <div className='mx-auto max-w-md'>
-        <div className='rounded-lg border bg-card text-card-foreground shadow-sm p-6'>
-          <div className='space-y-1 mb-6'>
-            <h2 className='text-2xl font-bold text-foreground'>
-              Create an account
-            </h2>
-            <p className='text-sm text-muted-foreground'>
-              Fill in your details below
-            </p>
-          </div>
-          <div className='space-y-4'>
-            <form onSubmit={handleSubmit} className='space-y-4'>
-              <div className='space-y-2'>
-                <Label htmlFor='name'>Full name</Label>
-                <Input id='name' name='name' placeholder='John Doe' />
-              </div>
-              <div className='space-y-2'>
-                <Label htmlFor='email'>Email</Label>
-                <Input
-                  id='email'
-                  type='email'
-                  name='email'
-                  required
-                  placeholder='you@example.com'
-                />
-              </div>
-              <div className='space-y-2'>
-                <Label htmlFor='password'>Password</Label>
-                <Input id='password' type='password' name='password' required />
-              </div>
-              <Button type='submit' disabled={isPending} className='w-full'>
-                Create account
-              </Button>
-            </form>
-          </div>
-          <div className='mt-4 text-center'>
-            Already have an account?{" "}
-            <Link
-              to='/login'
-              className='text-primary underline-offset-4 hover:underline'>
-              Sign in
-            </Link>
-          </div>
+    <AuthShell
+      title='Create an account'
+      description='Start researching AliExpress products and building your store catalog.'
+    >
+      <form onSubmit={handleSubmit} className='space-y-4'>
+        <div className='space-y-2'>
+          <Label htmlFor='name'>Full name</Label>
+          <Input
+            id='name'
+            name='name'
+            autoComplete='name'
+            placeholder='John Doe'
+          />
         </div>
+        <div className='space-y-2'>
+          <Label htmlFor='email'>Email</Label>
+          <Input
+            id='email'
+            type='email'
+            name='email'
+            required
+            autoComplete='email'
+            placeholder='you@example.com'
+          />
+        </div>
+        <div className='space-y-2'>
+          <Label htmlFor='password'>Password</Label>
+          <Input
+            id='password'
+            type='password'
+            name='password'
+            required
+            autoComplete='new-password'
+            placeholder='Create a secure password'
+          />
+        </div>
+        <Button type='submit' disabled={isPending} className='w-full'>
+          {isPending ? "Creating account..." : "Create account"}
+        </Button>
+      </form>
+      <div className='mt-6 text-center text-sm text-muted-foreground'>
+        Already have an account?{" "}
+        <Link
+          to='/login'
+          className='font-medium text-primary-text underline-offset-4 hover:text-primary-active hover:underline'>
+          Sign in
+        </Link>
       </div>
-    </div>
+    </AuthShell>
   );
 }
