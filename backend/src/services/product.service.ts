@@ -5,6 +5,7 @@ import { createSystemLog } from "./logging";
 import { buildRelevanceMatcher } from "./relevance";
 import { DuplicateIndex, groupKey } from "./dedupe";
 import { decrypt } from "../lib/encryption";
+import { getSavedDestinationCountry } from "./destination-country";
 import {
   AliExpressProduct,
   LogLevel,
@@ -112,14 +113,36 @@ export class ProductService {
     retrieved: number;
     processed: number;
     cancelled: boolean;
+    destinationCountry: string;
+    destinationCountryName: string;
+    checked: number;
+    available: number;
+    unavailable: number;
+    unverified: number;
+    skipped: number;
     note?: string;
   }> {
     const client = await this.getClientForConfig(apiConfigId);
+
+    // The saved destination country is authoritative for import checks.
+    // Defaults to United Kingdom only when the user has not saved a choice.
+    const destination = await getSavedDestinationCountry(userId);
+    const destinationCode = destination.code;
+    const destinationName = destination.name;
+    const effectiveFilters: ProductSearchFilters = {
+      ...filters,
+      destinationCountry: destinationCode,
+    };
+
     let imported = 0;
     let duplicates = 0;
     let failed = 0;
     let retrieved = 0; // raw products returned by AliExpress
     let processed = 0; // products that passed the filters
+    let checked = 0; // products verified with AliExpress for the destination
+    let available = 0; // products confirmed available for the destination
+    let unavailable = 0; // products confirmed unavailable for the destination
+    let unverified = 0; // products whose availability could not be verified
     let cancelled = false;
     let emptyReason: string | null = null;
     const dropped = {
@@ -170,6 +193,13 @@ export class ProductService {
       importedCount: imported,
       duplicateCount: duplicates,
       failedCount: failed,
+      destinationCountry: destinationCode,
+      destinationCountryName: destinationName,
+      checkedCount: checked,
+      availableCount: available,
+      unavailableCount: unavailable,
+      unverifiedCount: unverified,
+      skippedCount: unavailable + unverified,
     });
 
     // Cancel button runs in another request, so check the job row itself.
@@ -200,7 +230,7 @@ export class ProductService {
         // Default sort = AliExpress "best match". Sorting by orders pushes popular but
         // unrelated products (e.g. smart watches for "phone case") to the top.
         const page = (await this.fetchPageWithRetry(client, apiConfigId, {
-          ...filters,
+          ...effectiveFilters,
           pageSize,
           pageIndex,
         })) as PaginatedSearchResult & { debug?: string };
@@ -232,7 +262,7 @@ export class ProductService {
           kept,
           relevantCount,
           dropped: d,
-        } = this.filterWithStats(page.products, filters);
+        } = this.filterWithStats(page.products, effectiveFilters);
         dropped.relevance += d.relevance;
         dropped.shipping += d.shipping;
         dropped.rating += d.rating;
@@ -242,45 +272,131 @@ export class ProductService {
         // Show "searching" progress right after each page is fetched
         await emit();
 
-        // Dedup: same itemId (update it), or a clone with another itemId but the
-        // same title / photo (skip it). Also covers repeats inside this run.
-        const toInsert: AliExpressProduct[] = [];
-        for (const product of kept) {
-          if (!product.productId) continue;
-          processed++;
-
-          const knownId = known.existingId(product.productId);
-          if (knownId !== undefined) {
-            if (knownId) await this.updateProductIfChanged(knownId, product);
-            duplicates++;
-            continue;
-          }
-          if (known.isClone(product, runGroup)) {
-            duplicates++;
-            continue;
-          }
-          if (imported + toInsert.length >= requestedCount) continue;
-
-          known.add(product, runGroup); // reserve so later rows in this run cannot repeat it
-          toInsert.push(product);
-        }
-
-        // Insert in small chunks so the progress bar moves smoothly
+        // Dedup + destination availability verification.
+        // Only products that would otherwise be imported are checked with
+        // aliexpress.ds.product.get (ship_to_country = saved destination) in
+        // small concurrent batches. Only AVAILABLE products are inserted;
+        // UNAVAILABLE and UNVERIFIED products are skipped and reported.
+        const CHECK_BATCH = 5;
         const CHUNK = 5;
-        for (let i = 0; i < toInsert.length; i += CHUNK) {
-          const result = await this.insertProducts(
-            toInsert.slice(i, i + CHUNK),
-            userId,
-            jobId,
-            apiConfigId,
-          );
-          imported += result.inserted;
-          failed += result.failed;
-          duplicates += result.skipped;
-          await emit();
+        let cursor = 0;
+        let pageCancelled = false;
+
+        while (
+          cursor < kept.length &&
+          imported < requestedCount &&
+          !pageCancelled
+        ) {
           if (await isCancelled()) {
             cancelled = true;
+            pageCancelled = true;
             break;
+          }
+
+          const batch: AliExpressProduct[] = [];
+          const batchLimit = Math.min(requestedCount - imported, CHECK_BATCH);
+
+          while (cursor < kept.length && batch.length < batchLimit) {
+            const product = kept[cursor++];
+            if (!product.productId) continue;
+            processed++;
+
+            const knownId = known.existingId(product.productId);
+            if (knownId !== undefined) {
+              if (knownId) await this.updateProductIfChanged(knownId, product);
+              duplicates++;
+              continue;
+            }
+            if (known.isClone(product, runGroup)) {
+              duplicates++;
+              continue;
+            }
+            known.add(product, runGroup); // reserve so later rows in this run cannot repeat it
+            batch.push(product);
+          }
+
+          if (batch.length === 0) break;
+
+          // checkProductAvailability never throws: explicit AliExpress refusals
+          // are UNAVAILABLE; errors / missing evidence are UNVERIFIED.
+          const checks = await Promise.all(
+            batch.map(async (product) => ({
+              product,
+              availability: await client.checkProductAvailability(
+                apiConfigId,
+                product.productId,
+                destinationCode,
+              ),
+            })),
+          );
+
+          checked += checks.length;
+          const availableProducts: AliExpressProduct[] = [];
+          for (const { product, availability } of checks) {
+            if (availability.status === "AVAILABLE") {
+              available++;
+              availableProducts.push({
+                ...product,
+                destinationCountry: destinationCode,
+                ...(availability.availableStock != null ?
+                  { availableStock: availability.availableStock }
+                : {}),
+              });
+            } else if (availability.status === "UNAVAILABLE") {
+              unavailable++;
+              await createSystemLog({
+                userId,
+                apiConfigId,
+                level: LogLevel.WARN,
+                message: `Product unavailable for delivery to ${destinationName} — Skipped.`,
+                source: "import-job",
+                meta: {
+                  jobId,
+                  productId: product.productId,
+                  productTitle: product.productTitle ?? null,
+                  destinationCountry: destinationCode,
+                  reason: availability.reason,
+                },
+              });
+            } else {
+              unverified++;
+              await createSystemLog({
+                userId,
+                apiConfigId,
+                level: LogLevel.WARN,
+                message: `Product availability could not be verified for delivery to ${destinationName} — Skipped.`,
+                source: "import-job",
+                meta: {
+                  jobId,
+                  productId: product.productId,
+                  productTitle: product.productTitle ?? null,
+                  destinationCountry: destinationCode,
+                  reason: availability.reason,
+                },
+              });
+            }
+          }
+
+          // Show availability results before inserting.
+          await emit();
+
+          // Insert confirmed-available products in small chunks so progress moves smoothly
+          for (let i = 0; i < availableProducts.length; i += CHUNK) {
+            if (await isCancelled()) {
+              cancelled = true;
+              pageCancelled = true;
+              break;
+            }
+            const result = await this.insertProducts(
+              availableProducts.slice(i, i + CHUNK),
+              userId,
+              jobId,
+              apiConfigId,
+            );
+            imported += result.inserted;
+            failed += result.failed;
+            duplicates += result.skipped;
+            await emit();
           }
         }
         if (cancelled) break;
@@ -311,6 +427,22 @@ export class ProductService {
       throw err;
     }
 
+    const skipped = unavailable + unverified;
+    const availabilityParts: string[] = [];
+    if (unavailable > 0) {
+      availabilityParts.push(
+        unavailable === 1 ?
+          `Product unavailable for delivery to ${destinationName} — Skipped.`
+        : `${unavailable} products unavailable for delivery to ${destinationName} — Skipped.`,
+      );
+    }
+    if (unverified > 0) {
+      availabilityParts.push(
+        `${unverified} product(s) could not be verified for delivery to ${destinationName} and were not imported.`,
+      );
+    }
+    const availabilitySummary = availabilityParts.join(" ");
+
     // Explain every "0 imported" result instead of silently completing.
     let note: string | undefined;
     if (!cancelled && imported < requestedCount) {
@@ -319,7 +451,7 @@ export class ProductService {
       } else if (processed === 0) {
         const parts = [
           dropped.relevance ?
-            `${dropped.relevance} not matching "${filters.keyword}"`
+            `${dropped.relevance} not matching "${effectiveFilters.keyword}"`
           : "",
           dropped.shipping ? `${dropped.shipping} by shipping type` : "",
           dropped.rating ? `${dropped.rating} by rating` : "",
@@ -327,14 +459,18 @@ export class ProductService {
           dropped.orders ? `${dropped.orders} by orders` : "",
         ].filter(Boolean);
         note = `AliExpress returned ${retrieved} products but all were removed by your filters (${parts.join(", ")}). Loosen the filters and try again.`;
+      } else if (imported === 0 && failed === 0 && skipped > 0) {
+        note = `No products were imported. ${availabilitySummary}`;
       } else if (imported > 0 && stoppedEarly) {
-        note = `Imported ${imported} matching products. AliExpress stopped returning results relevant to "${filters.keyword}".`;
+        note = `Imported ${imported} matching products. AliExpress stopped returning results relevant to "${effectiveFilters.keyword}".${availabilitySummary ? ` ${availabilitySummary}` : ""}`;
       } else if (imported === 0 && failed === 0) {
         note = `All ${duplicates} matching products were already imported earlier.`;
       } else if (failed > 0) {
-        note = `${failed} product(s) failed to save. See System Logs for details.`;
+        note = `${failed} product(s) failed to save. See System Logs for details.${availabilitySummary ? ` ${availabilitySummary}` : ""}`;
       } else if (imported > 0) {
-        note = `Only ${imported} new product(s) were found for the requested ${requestedCount}.`;
+        note = `Only ${imported} new product(s) were found for the requested ${requestedCount}.${availabilitySummary ? ` ${availabilitySummary}` : ""}`;
+      } else if (availabilitySummary) {
+        note = availabilitySummary;
       }
     }
 
@@ -354,6 +490,13 @@ export class ProductService {
         processed,
         dropped,
         stoppedEarly,
+        destinationCountry: destinationCode,
+        destinationCountryName: destinationName,
+        checked,
+        available,
+        unavailable,
+        unverified,
+        skipped,
         note: note ?? null,
       },
     });
@@ -365,6 +508,13 @@ export class ProductService {
       retrieved,
       processed,
       cancelled,
+      destinationCountry: destinationCode,
+      destinationCountryName: destinationName,
+      checked,
+      available,
+      unavailable,
+      unverified,
+      skipped,
       note,
     };
   }

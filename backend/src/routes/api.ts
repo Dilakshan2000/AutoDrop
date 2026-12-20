@@ -1,6 +1,7 @@
 import { Router, RequestHandler } from "express";
 import * as authCtrl from "../controllers/auth.controller";
 import * as prodCtrl from "../controllers/products.controller";
+import * as settingsCtrl from "../controllers/settings.controller";
 import { requireAuth } from "../middleware/auth";
 
 const router = Router();
@@ -49,6 +50,18 @@ router.post(
   "/settings/api/test",
   requireAuth,
   wrap(authCtrl.testApiConnection),
+);
+
+/* Importer settings - protected */
+router.get(
+  "/settings/importer",
+  requireAuth,
+  wrap(settingsCtrl.getImporterSettings),
+);
+router.put(
+  "/settings/destination-country",
+  requireAuth,
+  wrap(settingsCtrl.updateDestinationCountry),
 );
 
 /* Products - protected */

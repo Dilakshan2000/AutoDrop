@@ -10,6 +10,7 @@ import type {
   ProductSearchFilters,
   PaginatedSearchResult,
   ImportJobSummary,
+  DestinationCountrySettings,
   Category,
   DashboardStats,
   ExportLog,
@@ -190,6 +191,38 @@ export function useTestApiConnection() {
         error?: string;
       }>("/settings/api/test");
       return data;
+    },
+  });
+}
+
+// ------------------------------------------------------------
+// Importer settings - destination country
+// ------------------------------------------------------------
+export function useDestinationCountry() {
+  return useQuery({
+    queryKey: ["settings", "importer", "destination-country"],
+    queryFn: async () => {
+      const { data } = await api.get<DestinationCountrySettings>(
+        "/settings/importer",
+      );
+      return data;
+    },
+    staleTime: 0,
+  });
+}
+
+export function useSaveDestinationCountry() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { countryCode: string }) => {
+      const { data } = await api.put<DestinationCountrySettings>(
+        "/settings/destination-country",
+        input,
+      );
+      return data;
+    },
+    onSuccess: (data) => {
+      qc.setQueryData(["settings", "importer", "destination-country"], data);
     },
   });
 }

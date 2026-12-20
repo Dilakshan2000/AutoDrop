@@ -5,6 +5,7 @@ import { ProductService } from "../services/product.service";
 import { createSystemLog } from "../services/logging";
 import { prisma } from "../lib/prisma";
 import { LogLevel } from "../types";
+import { getSavedDestinationCountry } from "../services/destination-country";
 import {
   sanitizeColumns,
   productsToCsv,
@@ -135,6 +136,12 @@ export async function importProducts(req: Request, res: Response) {
   if (sort) filters.sort = sort;
   applyMatchOptions(filters, excludeKeywords, strictMatch);
 
+  // Destination country comes from the user's saved importer setting
+  // (defaults to United Kingdom when none was saved). Never trust a
+  // request-supplied destination to override the saved selection.
+  const destination = await getSavedDestinationCountry(userId);
+  filters.destinationCountry = destination.code;
+
   const count = Math.min(Math.max(Number(requestedCount) || 20, 1), 100);
 
   if (runningImportUsers.has(userId)) {
@@ -162,6 +169,7 @@ export async function importProducts(req: Request, res: Response) {
         keyword: filters.keyword,
         categoryId: filters.categoryId,
         categoryName: filters.categoryName,
+        destinationCountry: destination.code,
         requestedCount: count,
         // ImportJob.filters is a String column; Prisma rejects a raw object (500).
         filters: JSON.stringify(filters),
@@ -201,6 +209,14 @@ export async function importProducts(req: Request, res: Response) {
               importedCount: p.importedCount,
               duplicateCount: p.duplicateCount,
               failedCount: p.failedCount,
+              checkedCount: p.checkedCount,
+              availableCount: p.availableCount,
+              unavailableCount: p.unavailableCount,
+              unverifiedCount: p.unverifiedCount,
+              skippedCount: p.skippedCount,
+              ...(p.destinationCountry ?
+                { destinationCountry: p.destinationCountry }
+              : {}),
             },
           });
         },
@@ -218,6 +234,12 @@ export async function importProducts(req: Request, res: Response) {
           failedCount: result.failed,
           retrievedCount: result.retrieved,
           processedCount: result.processed,
+          checkedCount: result.checked,
+          availableCount: result.available,
+          unavailableCount: result.unavailable,
+          unverifiedCount: result.unverified,
+          skippedCount: result.skipped,
+          destinationCountry: result.destinationCountry,
           // Human-readable reason when fewer products than requested were imported
           errorMessage: result.note ?? null,
         },

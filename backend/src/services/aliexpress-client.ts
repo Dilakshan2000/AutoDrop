@@ -8,6 +8,11 @@ import {
   PaginatedSearchResult,
 } from "../types";
 import { createSystemLog } from "./logging";
+import {
+  AvailabilityResult,
+  classifyAvailabilityError,
+  classifyProductAvailabilityResponse,
+} from "./availability";
 
 /**
  * In-memory mutex to prevent concurrent token refreshes for the same apiConfigId.
@@ -604,6 +609,31 @@ export class AliExpressClient {
 
     const data = await this.request("aliexpress.ds.product.get", params);
     return data;
+  }
+
+  /**
+   * Verify REAL destination availability for a product with
+   * `aliexpress.ds.product.get` + `ship_to_country=<destination>`.
+   *
+   * Never throws: API errors are classified as UNAVAILABLE (explicit refusal
+   * such as SHIP_TO_COUNTRY_PROHIBITED / All SKU Unsaleable / offline) or
+   * UNVERIFIED (system/network/unknown errors) so the import can continue.
+   */
+  async checkProductAvailability(
+    apiConfigId: string,
+    productId: string,
+    countryCode: string,
+  ): Promise<AvailabilityResult> {
+    try {
+      const data = await this.getProductDetails(
+        apiConfigId,
+        productId,
+        countryCode,
+      );
+      return classifyProductAvailabilityResponse(data, countryCode);
+    } catch (err) {
+      return classifyAvailabilityError(err);
+    }
   }
 
   /* ------------------------------------------------------------------ */

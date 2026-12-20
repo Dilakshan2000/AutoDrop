@@ -58,6 +58,13 @@ export type ImportProgress = {
   importedCount: number;
   duplicateCount: number;
   failedCount: number;
+  destinationCountry?: string;
+  destinationCountryName?: string;
+  checkedCount?: number;
+  availableCount?: number;
+  unavailableCount?: number;
+  unverifiedCount?: number;
+  skippedCount?: number;
   errorMessage?: string;
   startedAt?: string;
   completedAt?: string;
@@ -67,18 +74,40 @@ export type ImportJobSummary = {
   id: string;
   keyword?: string | null;
   categoryName?: string | null;
+  destinationCountry?: string | null;
   requestedCount: number;
   retrievedCount: number;
   processedCount: number;
   importedCount: number;
   duplicateCount: number;
   failedCount: number;
+  checkedCount?: number;
+  availableCount?: number;
+  unavailableCount?: number;
+  unverifiedCount?: number;
+  skippedCount?: number;
+  filters?: string | null;
   status: string;
   createdAt: string;
   completedAt?: string | null;
   errorMessage?: string | null;
   /** products currently stored for this batch */
   productCount?: number;
+};
+
+export type DestinationCountry = {
+  code: string;
+  name: string;
+  flag: string;
+};
+
+export type DestinationCountrySettings = {
+  destinationCountry: string;
+  country: DestinationCountry;
+  saved: boolean;
+  isDefault: boolean;
+  defaultCountry: string;
+  countries: DestinationCountry[];
 };
 
 export type Category = {
