@@ -114,6 +114,52 @@ describe("classifyProductAvailabilityResponse", () => {
     expect(result.status).toBe("UNVERIFIED");
   });
 
+  it("treats a missing ship_to_country as UNVERIFIED even when a delivery time is present", () => {
+    const result = classifyProductAvailabilityResponse(
+      {
+        aliexpress_ds_product_get_response: {
+          rsp_code: "200",
+          result: {
+            ae_item_base_info_dto: { product_status_type: "onSelling" },
+            logistics_info_dto: { delivery_time: 7 },
+            ae_item_sku_info_dtos: {
+              ae_item_sku_info_d_t_o: [{ sku_available_stock: 5 }],
+            },
+          },
+        },
+      },
+      "GB",
+    );
+    expect(result.status).toBe("UNVERIFIED");
+    expect(result.reason).toMatch(/did not confirm the delivery destination/i);
+  });
+
+  it("accepts the documented DS product response fields (ipm_sku_stock / sku_stock)", () => {
+    const result = classifyProductAvailabilityResponse(
+      {
+        aliexpress_ds_product_get_response: {
+          rsp_code: "200",
+          rsp_msg: "success",
+          result: {
+            ae_item_base_info_dto: { product_status_type: "onSelling" },
+            logistics_info_dto: {
+              delivery_time: 7,
+              ship_to_country: "US",
+            },
+            ae_item_sku_info_dtos: {
+              ae_item_sku_info_d_t_o: [
+                { id: "sku-1", sku_stock: true, ipm_sku_stock: 1234 },
+              ],
+            },
+          },
+        },
+      },
+      "US",
+    );
+    expect(result.status).toBe("AVAILABLE");
+    expect(result.availableStock).toBe(1234);
+  });
+
   it("treats delivery info for a different country as UNVERIFIED", () => {
     const result = classifyProductAvailabilityResponse(
       responseFixture({ shipToCountry: "US" }),
@@ -228,6 +274,22 @@ describe("classifyAvailabilityError", () => {
       classifyAvailabilityError({
         code: "ITEM_ID_NOT_FOUND",
         message: "product not found",
+      }).status,
+    ).toBe("UNAVAILABLE");
+  });
+
+  it("classifies hyphenated item-not-found and country shipping refusal messages as UNAVAILABLE", () => {
+    expect(
+      classifyAvailabilityError({
+        code: "400",
+        subCode: "isv.item-not-found",
+        message: "item-not-found",
+      }).status,
+    ).toBe("UNAVAILABLE");
+    expect(
+      classifyAvailabilityError({
+        code: "400",
+        message: "The product is not allowed to ship to your country",
       }).status,
     ).toBe("UNAVAILABLE");
   });

@@ -121,6 +121,7 @@ export function ProductImporterPage() {
 
   const handleImport = (e: React.FormEvent) => {
     e.preventDefault();
+    if (destinationPending || hasUnsavedDestination) return;
     importProducts(
       {
         ...filters,
@@ -201,21 +202,28 @@ export function ProductImporterPage() {
                     disabled={destinationPending || savingDestination}
                   />
                   <div className='flex flex-wrap items-center gap-2'>
-                    <span className='inline-flex items-center gap-1.5 rounded-md bg-card px-2 py-1 text-xs font-medium text-foreground ring-1 ring-border'>
-                      <span aria-hidden='true'>{savedCountry.flag}</span>
-                      Importing to {savedCountry.name}
-                    </span>
-                    {!destinationSettings?.saved && !hasUnsavedDestination && (
+                    {destinationPending ?
                       <span className='text-xs text-muted-foreground'>
-                        Default
+                        Loading saved destination...
                       </span>
-                    )}
-                    {!hasUnsavedDestination && destinationSettings?.saved && (
-                      <span className='inline-flex items-center gap-1 text-xs font-medium text-success-text'>
-                        <Check className='h-3.5 w-3.5' aria-hidden='true' />
-                        Saved
-                      </span>
-                    )}
+                    : <>
+                        <span className='inline-flex items-center gap-1.5 rounded-md bg-card px-2 py-1 text-xs font-medium text-foreground ring-1 ring-border'>
+                          <span aria-hidden='true'>{savedCountry.flag}</span>
+                          Importing to {savedCountry.name}
+                        </span>
+                        {!destinationSettings?.saved && !hasUnsavedDestination && (
+                          <span className='text-xs text-muted-foreground'>
+                            Default
+                          </span>
+                        )}
+                        {!hasUnsavedDestination && destinationSettings?.saved && (
+                          <span className='inline-flex items-center gap-1 text-xs font-medium text-success-text'>
+                            <Check className='h-3.5 w-3.5' aria-hidden='true' />
+                            Saved
+                          </span>
+                        )}
+                      </>
+                    }
                   </div>
                   {hasUnsavedDestination ?
                     <div className='flex items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-soft px-2.5 py-2'>
@@ -235,7 +243,9 @@ export function ProductImporterPage() {
                       </Button>
                     </div>
                   : <p className='text-xs text-muted-foreground'>
-                      {destinationSettings?.saved ?
+                      {destinationPending ?
+                        "Loading your saved destination country..."
+                      : destinationSettings?.saved ?
                         `Only products available for delivery to ${savedCountry.name} will be imported.`
                       : "Products are checked for delivery to United Kingdom by default. Choose a country and save to change it."
                       }
@@ -335,6 +345,7 @@ export function ProductImporterPage() {
                   type='submit'
                   disabled={
                     importing ||
+                    destinationPending ||
                     !filters.keyword ||
                     hasUnsavedDestination ||
                     savingDestination

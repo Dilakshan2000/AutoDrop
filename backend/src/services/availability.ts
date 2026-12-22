@@ -39,11 +39,11 @@ const OFF_SALE_STATUS_PATTERN =
   /offline|off.?shelf|off.?sale|unsaleable|unavailable|sold.?out|inactive|closed|removed|delisted|expired/;
 
 const UNAVAILABLE_PATTERNS: RegExp[] = [
-  /item_id_not_found|item id not found|item not found|product not found|invalid (?:item|product)[ _]?id|bad (?:item|product)[ _]?id/,
-  /ship_to_country_prohibited|ship to country prohibited|not allowed to (?:this|the) country|not allowed for (?:this|the) country|(?:item|product) is not allowed|禁售/,
+  /item[-_ ]?id[-_ ]?not[-_ ]?found|item[-_ ]?not[-_ ]?found|product[-_ ]?not[-_ ]?found|invalid[-_ ]?(?:item|product)[-_ ]?id|bad[-_ ]?(?:item|product)[-_ ]?id/,
+  /ship[-_ ]?to[-_ ]?country[-_ ]?prohibited|not allowed to (?:this|the|your) country|not allowed for (?:this|the|your) country|(?:item|product) is not allowed|not allowed to (?:ship|deliver|sell|be sold|be shipped|be delivered)|禁售/,
   /all sku unsaleable|unsaleable|no sku (?:is )?available|all skus? (?:are )?(?:unavailable|out of stock|unsaleable)/,
   /sold out|out of stock|stock (?:is )?(?:empty|zero|0)|no stock/,
-  /cannot (?:be )?ship(?:ped)? to|can't (?:be )?ship(?:ped)? to|does not ship to|doesn't ship to|not shippable|does not deliver to|doesn't deliver to|not available for delivery|unavailable for delivery|no delivery (?:available )?to/,
+  /cannot (?:be )?(?:ship(?:ped)?|deliver(?:ed)?|sold) to|can't (?:be )?(?:ship(?:ped)?|deliver(?:ed)?|sold) to|does not ship to|doesn't ship to|not shippable|does not deliver to|doesn't deliver to|not available for delivery|unavailable for delivery|no delivery (?:available )?to/,
   /off shelf|off the shelf|offline|off sale|not on sale|not onselling|not on selling|delisted|has been (?:removed|deleted)|(?:product|item) (?:is )?(?:unavailable|not available)|no longer available/,
 ];
 
@@ -360,11 +360,16 @@ export function classifyProductAvailabilityResponse(
   }
 
   const logisticsCountry = logistics.ship_to_country ?? logistics.shipToCountry;
-  if (
-    logisticsCountry != null &&
-    String(logisticsCountry).trim() !== "" &&
-    String(logisticsCountry).trim().toUpperCase() !== country
-  ) {
+  const normalizedLogisticsCountry =
+    logisticsCountry == null ? "" : String(logisticsCountry).trim().toUpperCase();
+  if (!normalizedLogisticsCountry) {
+    return {
+      status: "UNVERIFIED",
+      reason: `AliExpress did not confirm the delivery destination for ${country}`,
+      productStatusType: statusText,
+    };
+  }
+  if (normalizedLogisticsCountry !== country) {
     return {
       status: "UNVERIFIED",
       reason: `AliExpress returned delivery information for ${String(logisticsCountry)}, not ${country}`,
