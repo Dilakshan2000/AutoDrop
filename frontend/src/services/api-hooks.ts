@@ -496,12 +496,94 @@ export type ExportInput = {
   columns?: string[];
 };
 
+export type ExportSummary = {
+  totalScanned: number;
+  uniqueProducts: number;
+  duplicatesRemoved: number;
+  exportedProducts: number;
+  skippedNonJpg: number;
+  unverifiedIdentity: number;
+  invalidUrls: number;
+  fileSize?: number;
+};
+
 export type ExportPreviewResponse = {
   preview: string;
   columns: string[];
   totalProducts: number;
   /** products left out because their image is not a JPG */
   skipped?: number;
+  summary?: ExportSummary;
+};
+
+export type CleanExportJobStage =
+  | "SCANNING"
+  | "CHECKING_DUPLICATES"
+  | "REMOVING_DUPLICATES"
+  | "GENERATING_CSV"
+  | "PREPARING_DOWNLOAD"
+  | "COMPLETED"
+  | "FAILED";
+
+export type CleanExportJob = {
+  id: string;
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+  stage: CleanExportJobStage;
+  stageLabel: string;
+  processed: number;
+  total?: number;
+  progressPercent: number;
+  summary?: ExportSummary;
+  filename?: string;
+  fileSize?: number;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+function headerNumber(headers: any, name: string): number | undefined {
+  const raw = headers?.[name] ?? headers?.[name.toLowerCase()];
+  if (raw == null || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function summaryFromHeaders(headers: any): ExportSummary | undefined {
+  const totalScanned = headerNumber(headers, "x-export-total-scanned");
+  if (totalScanned == null) return undefined;
+  const fileSize = headerNumber(headers, "x-export-file-size");
+  return {
+    totalScanned,
+    uniqueProducts: headerNumber(headers, "x-export-unique-products") ?? 0,
+    duplicatesRemoved:
+      headerNumber(headers, "x-export-duplicates-removed") ?? 0,
+    exportedProducts: headerNumber(headers, "x-export-exported-products") ?? 0,
+    skippedNonJpg: headerNumber(headers, "x-export-skipped-non-jpg") ?? 0,
+    unverifiedIdentity:
+      headerNumber(headers, "x-export-unverified-identity") ?? 0,
+    invalidUrls: headerNumber(headers, "x-export-invalid-urls") ?? 0,
+    ...(fileSize != null ? { fileSize } : {}),
+  };
+}
+
+/** Decode JSON error bodies returned by endpoints using responseType: "blob". */
+async function decodeBlobError(error: any): Promise<never> {
+  const data = error?.response?.data;
+  if (data instanceof Blob) {
+    try {
+      const text = await data.text();
+      error.response.data = JSON.parse(text);
+    } catch {
+      // keep the original error when the body is not JSON
+    }
+  }
+  throw error;
+}
+
+export type ExportDownload = {
+  blob: Blob;
+  filename?: string;
+  summary?: ExportSummary;
 };
 
 export function usePreviewExport() {
@@ -519,16 +601,73 @@ export function usePreviewExport() {
 export function useExportProducts() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (input: ExportInput) => {
-      const { data } = await api.post<Blob>("/export", input, {
-        responseType: "blob",
-      });
-      return data;
+    mutationFn: async (input: ExportInput): Promise<ExportDownload> => {
+      try {
+        const res = await api.post<Blob>("/export", input, {
+          responseType: "blob",
+        });
+        const filename =
+          (res.headers as any)?.["x-export-filename"] ?? undefined;
+        return {
+          blob: res.data,
+          filename: typeof filename === "string" ? filename : undefined,
+          summary: summaryFromHeaders(res.headers),
+        };
+      } catch (error) {
+        return decodeBlobError(error);
+      }
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["export", "logs"] });
     },
   });
+}
+
+export function useCreateCleanExportJob() {
+  return useMutation({
+    mutationFn: async (input: ExportInput) => {
+      const { data } = await api.post<{
+        jobId: string;
+        status: "PENDING";
+      }>("/export/jobs", input);
+      return data;
+    },
+  });
+}
+
+export function useCleanExportJob(jobId: string | null) {
+  return useQuery({
+    queryKey: ["export", "job", jobId],
+    queryFn: async () => {
+      const { data } = await api.get<CleanExportJob>(`/export/jobs/${jobId}`);
+      return data;
+    },
+    enabled: !!jobId,
+    retry: false,
+    refetchInterval: (query) => {
+      const status = (query.state.data as CleanExportJob | undefined)?.status;
+      return status === "COMPLETED" || status === "FAILED" ? false : 400;
+    },
+  });
+}
+
+export async function downloadCleanExportJob(
+  jobId: string,
+): Promise<ExportDownload> {
+  try {
+    const res = await api.get<Blob>(`/export/jobs/${jobId}/download`, {
+      responseType: "blob",
+    });
+    const headers = res.headers as any;
+    const filename = headers?.["x-export-filename"];
+    return {
+      blob: res.data,
+      filename: typeof filename === "string" ? filename : undefined,
+      summary: summaryFromHeaders(headers),
+    };
+  } catch (error) {
+    return decodeBlobError(error);
+  }
 }
 
 export function useExportLogs(limit = 50, offset = 0) {

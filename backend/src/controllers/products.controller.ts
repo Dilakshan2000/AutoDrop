@@ -7,12 +7,18 @@ import { prisma } from "../lib/prisma";
 import { LogLevel } from "../types";
 import { getSavedDestinationCountry } from "../services/destination-country";
 import {
-  sanitizeColumns,
   productsToCsv,
-  generateFilename,
   createExportLog,
-  splitExportable,
+  buildCleanExport,
+  assertExportHasRows,
+  ExportError,
+  type ExportSummary,
 } from "../services/csv.service";
+import {
+  createExportJob,
+  getExportJob,
+  getExportJobDownload,
+} from "../services/export-jobs.service";
 
 const productService = new ProductService();
 
@@ -461,6 +467,24 @@ export async function deleteProducts(req: Request, res: Response) {
   return res.json({ deleted: result.count });
 }
 
+function setExportSummaryHeaders(
+  res: Response,
+  filename: string,
+  summary: ExportSummary,
+) {
+  res.setHeader("X-Export-Filename", filename);
+  res.setHeader("X-Export-Total-Scanned", String(summary.totalScanned));
+  res.setHeader("X-Export-Unique-Products", String(summary.uniqueProducts));
+  res.setHeader("X-Export-Duplicates-Removed", String(summary.duplicatesRemoved));
+  res.setHeader("X-Export-Exported-Products", String(summary.exportedProducts));
+  res.setHeader("X-Export-Skipped-Non-Jpg", String(summary.skippedNonJpg));
+  res.setHeader("X-Export-Unverified-Identity", String(summary.unverifiedIdentity));
+  res.setHeader("X-Export-Invalid-Urls", String(summary.invalidUrls));
+  res.setHeader("X-Export-File-Size", String(summary.fileSize ?? 0));
+  // Backwards-compatible header used by earlier clients.
+  res.setHeader("X-Skipped-Products", String(summary.skippedNonJpg));
+}
+
 export async function exportProducts(req: Request, res: Response) {
   const userId = (req as any).user?.id;
   if (!userId) return res.status(401).json({ error: "Not authenticated" });
@@ -472,46 +496,43 @@ export async function exportProducts(req: Request, res: Response) {
   };
   const built = buildExportWhere(userId, req.body);
   if (built.error) return res.status(400).json({ error: built.error });
-  const where = built.where;
   const singleJobId =
     Array.isArray(importJobIds) && importJobIds.length === 1 ?
       String(importJobIds[0])
     : importJobId;
 
-  const products = await prisma.product.findMany({
-    where,
-    orderBy: { importedAt: "desc" },
-  });
-
-  if (!products.length)
-    return res.status(404).json({ error: "No products to export" });
-
-  // The eBay uploader extension rejects CSVs that contain PNG image links
-  const { rows, skipped } = splitExportable(products);
-  if (!rows.length) {
-    return res.status(404).json({
-      error: `No exportable products: all ${skipped} selected product(s) have a non-JPG image.`,
+  try {
+    const result = await buildCleanExport({
+      where: built.where,
+      columns,
+      generateCsv: true,
     });
+    assertExportHasRows(result);
+    const csv = result.csv!;
+
+    // Save export log with the final cleaned count.
+    await createExportLog({
+      userId,
+      importJobId: singleJobId,
+      filename: result.filename,
+      productCount: result.summary.exportedProducts,
+      filePath: "", // In production, store file and record path
+      summary: result.summary,
+    });
+
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${result.filename}"`,
+    );
+    setExportSummaryHeaders(res, result.filename, result.summary);
+    return res.send(csv);
+  } catch (err: any) {
+    const status = err instanceof ExportError ? err.status : 500;
+    return res
+      .status(status)
+      .json({ error: err?.message ?? "CSV export failed" });
   }
-
-  const selectedColumns = sanitizeColumns(columns);
-
-  const csv = productsToCsv(rows, selectedColumns);
-  const filename = generateFilename();
-
-  // Save export log
-  await createExportLog({
-    userId,
-    importJobId: singleJobId,
-    filename,
-    productCount: rows.length,
-    filePath: "", // In production, store file and record path
-  });
-
-  res.setHeader("Content-Type", "text/csv; charset=utf-8");
-  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-  res.setHeader("X-Skipped-Products", String(skipped));
-  return res.send(csv);
 }
 
 export async function previewExport(req: Request, res: Response) {
@@ -521,24 +542,95 @@ export async function previewExport(req: Request, res: Response) {
   const { columns } = req.body as { columns?: string[] };
   const built = buildExportWhere(userId, req.body);
   if (built.error) return res.status(400).json({ error: built.error });
-  const where = built.where;
 
-  const all = await prisma.product.findMany({
-    where,
-    orderBy: { importedAt: "desc" },
+  try {
+    // Preview runs the same full-dataset scan + dedupe as the real export so
+    // its counts and rows match what will be downloaded.
+    const result = await buildCleanExport({
+      where: built.where,
+      columns,
+      generateCsv: false,
+    });
+
+    const csv = productsToCsv(result.rows.slice(0, 10), result.columns);
+    return res.json({
+      preview: csv,
+      columns: result.columns,
+      totalProducts: result.summary.exportedProducts,
+      skipped: result.summary.skippedNonJpg,
+      summary: result.summary,
+    });
+  } catch (err: any) {
+    const status = err instanceof ExportError ? err.status : 500;
+    return res
+      .status(status)
+      .json({ error: err?.message ?? "CSV preview failed" });
+  }
+}
+
+export async function createCleanExportJob(req: Request, res: Response) {
+  const userId = (req as any).user?.id;
+  if (!userId) return res.status(401).json({ error: "Not authenticated" });
+
+  const built = buildExportWhere(userId, req.body);
+  if (built.error) return res.status(400).json({ error: built.error });
+
+  const { columns, importJobId, importJobIds } = (req.body ?? {}) as {
+    columns?: string[];
+    importJobId?: string;
+    importJobIds?: string[];
+  };
+  const singleJobId =
+    Array.isArray(importJobIds) && importJobIds.length === 1 ?
+      String(importJobIds[0])
+    : importJobId;
+
+  const { jobId } = createExportJob({
+    userId,
+    where: built.where,
+    columns,
+    importJobId: singleJobId,
   });
-  // Same rule as the real export: products with a non-JPG image are left out
-  const { rows, skipped } = splitExportable(all);
+  return res.status(202).json({ jobId, status: "PENDING" });
+}
 
-  const selectedColumns = sanitizeColumns(columns);
+export async function getCleanExportJob(req: Request, res: Response) {
+  const userId = (req as any).user?.id;
+  if (!userId) return res.status(401).json({ error: "Not authenticated" });
 
-  const csv = productsToCsv(rows.slice(0, 10), selectedColumns); // preview first 10
-  return res.json({
-    preview: csv,
-    columns: selectedColumns,
-    totalProducts: rows.length,
-    skipped,
-  });
+  const job = getExportJob(userId, String(req.params.id));
+  if (!job) {
+    return res
+      .status(404)
+      .json({ error: "Export job not found or expired" });
+  }
+  return res.json(job);
+}
+
+export async function downloadCleanExportJob(req: Request, res: Response) {
+  const userId = (req as any).user?.id;
+  if (!userId) return res.status(401).json({ error: "Not authenticated" });
+
+  const download = getExportJobDownload(userId, String(req.params.id));
+  if (download.status === "not_found") {
+    return res
+      .status(404)
+      .json({ error: "Export job not found or expired" });
+  }
+  if (download.status === "processing") {
+    return res.status(409).json({ error: "Export is still processing" });
+  }
+  if (download.status === "failed") {
+    return res.status(400).json({ error: download.error });
+  }
+
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="${download.filename}"`,
+  );
+  setExportSummaryHeaders(res, download.filename, download.summary);
+  return res.send(download.csv);
 }
 
 export async function getExportLogs(req: Request, res: Response) {

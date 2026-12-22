@@ -7,6 +7,10 @@ import {
   useExportLogs,
   useImportJobs,
   useDeleteImportJobs,
+  useCreateCleanExportJob,
+  useCleanExportJob,
+  downloadCleanExportJob,
+  type ExportSummary,
 } from "@/services/api-hooks";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -19,6 +23,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Progress } from "@/components/ui/progress";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { PageHeader } from "@/components/layout/PageHeader";
 import {
@@ -39,6 +44,10 @@ import {
   Layers,
   Columns3,
   Sparkles,
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  ShieldCheck,
 } from "lucide-react";
 
 const COLUMNS = [
@@ -57,15 +66,39 @@ export function CSVExportsPage() {
     COLUMNS.map((c) => c.key),
   );
   const [preview, setPreview] = React.useState<string | null>(null);
+  const [previewSummary, setPreviewSummary] =
+    React.useState<ExportSummary | null>(null);
   const [totalProducts, setTotalProducts] = React.useState(0);
   const [skippedProducts, setSkippedProducts] = React.useState(0);
   const [isPreviewing, setIsPreviewing] = React.useState(false);
   const [isExporting, setIsExporting] = React.useState(false);
+  const [exportJobId, setExportJobId] = React.useState<string | null>(null);
+  const [exportSummary, setExportSummary] =
+    React.useState<ExportSummary | null>(null);
+  const [exportError, setExportError] = React.useState<string | null>(null);
+  const [completedJobId, setCompletedJobId] = React.useState<string | null>(
+    null,
+  );
+  const [completedFilename, setCompletedFilename] = React.useState<
+    string | null
+  >(null);
+  const [isDownloading, setIsDownloading] = React.useState(false);
+  const exportLockRef = React.useRef(false);
+  const downloadedJobRef = React.useRef<string | null>(null);
 
   const { mutate: previewExport, isPending: previewPending } =
     usePreviewExport();
   const { mutate: exportProducts, isPending: exportPending } =
     useExportProducts();
+  const {
+    mutate: createCleanExport,
+    isPending: creatingCleanExport,
+  } = useCreateCleanExportJob();
+  const {
+    data: exportJob,
+    isError: exportJobIsError,
+    error: exportJobQueryError,
+  } = useCleanExportJob(exportJobId);
   const {
     data: logs,
     isPending: logsPending,
@@ -88,11 +121,26 @@ export function CSVExportsPage() {
 
   const clearPreview = () => {
     setPreview(null);
+    setPreviewSummary(null);
     setTotalProducts(0);
     setSkippedProducts(0);
   };
 
+  const triggerDownload = React.useCallback((blob: Blob, filename?: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download =
+      filename ||
+      `aliexpress_products_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, []);
+
   const toggleJob = (id: string) => {
+    if (isExporting) return;
     setSelectedJobIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
@@ -101,12 +149,13 @@ export function CSVExportsPage() {
 
   const allSelected = jobs.length > 0 && selectedJobIds.length === jobs.length;
   const toggleAllJobs = () => {
+    if (isExporting) return;
     setSelectedJobIds(allSelected ? [] : jobs.map((j) => j.id));
     clearPreview();
   };
 
   const handleDeleteSelected = () => {
-    if (!selectedJobIds.length) return;
+    if (!selectedJobIds.length || isExporting) return;
     const ok = window.confirm(
       `Delete ${selectedJobIds.length} batch(es) and their ${selectedProductTotal} imported product(s) permanently? This cannot be undone.`,
     );
@@ -134,18 +183,21 @@ export function CSVExportsPage() {
   };
 
   const toggleColumn = (key: ColumnKey) => {
+    if (isExporting) return;
     setSelectedColumns((prev) =>
       prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
     );
   };
 
   const handlePreview = () => {
+    if (exportLockRef.current) return;
     setIsPreviewing(true);
     previewExport(
       { columns: selectedColumns, importJobIds: selectedJobIds },
       {
         onSuccess: (data) => {
           setPreview(data.preview);
+          setPreviewSummary(data.summary ?? null);
           setTotalProducts(data.totalProducts);
           setSkippedProducts(data.skipped ?? 0);
           setIsPreviewing(false);
@@ -162,20 +214,22 @@ export function CSVExportsPage() {
     );
   };
 
+  /** Existing direct download action (server now also returns a deduplicated CSV). */
   const handleExport = () => {
+    if (exportLockRef.current) return;
+    exportLockRef.current = true;
+    setExportError(null);
+    setExportSummary(null);
+    setCompletedJobId(null);
+    setCompletedFilename(null);
+    setExportJobId(null);
     setIsExporting(true);
     exportProducts(
       { columns: selectedColumns, importJobIds: selectedJobIds },
       {
-        onSuccess: (blob) => {
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = `aliexpress_products_${new Date().toISOString().slice(0, 10)}.csv`;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          URL.revokeObjectURL(url);
+        onSuccess: ({ blob, filename }) => {
+          triggerDownload(blob, filename);
+          exportLockRef.current = false;
           setIsExporting(false);
           toast({
             title: "Export complete",
@@ -183,16 +237,175 @@ export function CSVExportsPage() {
           });
         },
         onError: (err) => {
+          exportLockRef.current = false;
+          setIsExporting(false);
           toast({
             title: "Export failed",
             description: extractErrorMessage(err),
             variant: "destructive",
           });
-          setIsExporting(false);
         },
       },
     );
   };
+
+  /** Full-dataset scan + duplicate removal with live progress and summary. */
+  const handleExportCleanCsv = () => {
+    if (
+      exportLockRef.current ||
+      isExporting ||
+      creatingCleanExport ||
+      selectedJobIds.length === 0
+    ) {
+      return;
+    }
+    exportLockRef.current = true;
+    setIsExporting(true);
+    setExportError(null);
+    setExportSummary(null);
+    setCompletedJobId(null);
+    setCompletedFilename(null);
+    setExportJobId(null);
+    downloadedJobRef.current = null;
+
+    createCleanExport(
+      { columns: selectedColumns, importJobIds: selectedJobIds },
+      {
+        onSuccess: ({ jobId }) => {
+          setExportJobId(jobId);
+        },
+        onError: (err) => {
+          const message = extractErrorMessage(err);
+          exportLockRef.current = false;
+          setIsExporting(false);
+          setExportError(message);
+          toast({
+            title: "Export failed",
+            description: message,
+            variant: "destructive",
+          });
+        },
+      },
+    );
+  };
+
+  const handleDownloadCompleted = async () => {
+    if (!completedJobId || isDownloading) return;
+    setIsDownloading(true);
+    try {
+      const download = await downloadCleanExportJob(completedJobId);
+      triggerDownload(download.blob, download.filename ?? completedFilename ?? undefined);
+      toast({
+        title: "Download started",
+        description: "Your clean CSV is downloading.",
+      });
+    } catch (err) {
+      toast({
+        title: "Download failed",
+        description: extractErrorMessage(err),
+        variant: "destructive",
+      });
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
+  // React to export job progress: auto-download once the clean CSV is ready.
+  React.useEffect(() => {
+    if (!exportJobId) return;
+
+    if (exportJobIsError) {
+      if (exportLockRef.current) {
+        const message = extractErrorMessage(exportJobQueryError);
+        exportLockRef.current = false;
+        setIsExporting(false);
+        setExportError(message);
+        setExportJobId(null);
+        toast({
+          title: "Export failed",
+          description: message,
+          variant: "destructive",
+        });
+      }
+      return;
+    }
+
+    if (!exportJob) return;
+
+    if (exportJob.status === "FAILED") {
+      if (exportLockRef.current) {
+        const message = exportJob.error ?? "CSV export failed";
+        exportLockRef.current = false;
+        setIsExporting(false);
+        setExportError(message);
+        toast({
+          title: "Export failed",
+          description: message,
+          variant: "destructive",
+        });
+      }
+      return;
+    }
+
+    if (
+      exportJob.status === "COMPLETED" &&
+      downloadedJobRef.current !== exportJobId
+    ) {
+      downloadedJobRef.current = exportJobId;
+      const jobId = exportJobId;
+      void (async () => {
+        try {
+          const download = await downloadCleanExportJob(jobId);
+          triggerDownload(
+            download.blob,
+            download.filename ?? exportJob.filename,
+          );
+          setExportSummary(
+            download.summary ?? exportJob.summary ?? null,
+          );
+          setCompletedJobId(jobId);
+          setCompletedFilename(
+            download.filename ?? exportJob.filename ?? null,
+          );
+          setExportError(null);
+          exportLockRef.current = false;
+          setIsExporting(false);
+          refetchLogs();
+          toast({
+            title: "Export complete",
+            description:
+              "Duplicate check completed. Your clean CSV is ready.",
+          });
+        } catch (err) {
+          const message = extractErrorMessage(err);
+          exportLockRef.current = false;
+          setIsExporting(false);
+          setExportError(message);
+          toast({
+            title: "Download failed",
+            description: message,
+            variant: "destructive",
+          });
+        }
+      })();
+    }
+  }, [
+    exportJob,
+    exportJobId,
+    exportJobIsError,
+    exportJobQueryError,
+    refetchLogs,
+    toast,
+    triggerDownload,
+  ]);
+
+  const activeStageLabel =
+    exportJob?.status === "COMPLETED" ?
+      "Preparing download..."
+    : exportJob?.stageLabel ?? "Scanning products...";
+  const showProgress =
+    typeof exportJob?.total === "number" && exportJob.total > 0;
+  const summaryFileSize = formatBytes(exportSummary?.fileSize);
 
   return (
     <div className='space-y-6'>
@@ -229,7 +442,8 @@ export function CSVExportsPage() {
                     type='checkbox'
                     checked={allSelected}
                     onChange={toggleAllJobs}
-                    className='h-4 w-4 cursor-pointer rounded border-border-strong accent-primary'
+                    disabled={isExporting}
+                    className='h-4 w-4 cursor-pointer rounded border-border-strong accent-primary disabled:cursor-not-allowed'
                   />
                   Select all
                 </label>
@@ -271,7 +485,8 @@ export function CSVExportsPage() {
                         type='checkbox'
                         checked={checked}
                         onChange={() => toggleJob(job.id)}
-                        className='mt-0.5 h-4 w-4 cursor-pointer rounded border-border-strong accent-primary'
+                        disabled={isExporting}
+                        className='mt-0.5 h-4 w-4 cursor-pointer rounded border-border-strong accent-primary disabled:cursor-not-allowed'
                       />
                       <span className='min-w-0 flex-1'>
                         <span className='flex items-center justify-between gap-2'>
@@ -308,7 +523,7 @@ export function CSVExportsPage() {
                 variant='outline'
                 size='sm'
                 onClick={handleDeleteSelected}
-                disabled={!selectedJobIds.length || deleting}
+                disabled={!selectedJobIds.length || deleting || isExporting}
                 className='text-danger-text hover:border-danger/40 hover:bg-danger-soft hover:text-danger-text'>
                 <Trash2 className='mr-1 h-4 w-4' />{" "}
                 {deleting ? "Deleting..." : "Delete selected"}
@@ -343,7 +558,8 @@ export function CSVExportsPage() {
                       type='checkbox'
                       checked={checked}
                       onChange={() => toggleColumn(col.key)}
-                      className='h-4 w-4 cursor-pointer rounded border-border-strong accent-primary'
+                      disabled={isExporting}
+                      className='h-4 w-4 cursor-pointer rounded border-border-strong accent-primary disabled:cursor-not-allowed'
                     />
                     <span className='font-medium'>{col.label}</span>
                   </label>
@@ -365,7 +581,10 @@ export function CSVExportsPage() {
               <Button
                 onClick={handlePreview}
                 disabled={
-                  previewPending || isPreviewing || selectedJobIds.length === 0
+                  previewPending ||
+                  isPreviewing ||
+                  isExporting ||
+                  selectedJobIds.length === 0
                 }
                 className='w-full'>
                 {previewPending || isPreviewing ?
@@ -376,28 +595,190 @@ export function CSVExportsPage() {
                 }
               </Button>
               <Button
+                onClick={handleExportCleanCsv}
+                disabled={
+                  creatingCleanExport ||
+                  isExporting ||
+                  exportPending ||
+                  selectedJobIds.length === 0 ||
+                  selectedProductTotal === 0
+                }
+                className='w-full'>
+                {creatingCleanExport || isExporting ?
+                  <>
+                    <Loader2 className='mr-2 h-4 w-4 animate-spin' /> Exporting...
+                  </>
+                : <>
+                    <ShieldCheck className='mr-2 h-4 w-4' /> Export Clean CSV
+                  </>
+                }
+              </Button>
+              <Button
                 variant='secondary'
                 onClick={handleExport}
                 disabled={
                   exportPending ||
                   isExporting ||
+                  creatingCleanExport ||
                   selectedJobIds.length === 0 ||
                   selectedProductTotal === 0
                 }
                 className='w-full'>
-                {exportPending || isExporting ?
+                {exportPending ?
                   "Exporting..."
                 : <>
                     <Download className='mr-2 h-4 w-4' /> Download CSV
                   </>
                 }
               </Button>
+              <p className='text-xs text-muted-foreground'>
+                Export Clean CSV scans every product in the selected batches and
+                removes duplicate products before downloading.
+              </p>
             </CardContent>
           </Card>
         </div>
 
-        {/* Preview */}
-        <div className='lg:col-span-8'>
+        {/* Clean export status + Preview */}
+        <div className='space-y-6 lg:col-span-8'>
+          {(isExporting || exportError || exportSummary) && (
+            <Card className='overflow-hidden'>
+              <CardHeader className='border-b border-border'>
+                <CardTitle className='flex items-center gap-2'>
+                  <span className='flex h-7 w-7 items-center justify-center rounded-md bg-ali-soft text-ali-text'>
+                    <ShieldCheck className='h-4 w-4' aria-hidden='true' />
+                  </span>
+                  Clean CSV Export
+                </CardTitle>
+              </CardHeader>
+              <CardContent className='space-y-4 pt-5'>
+                {isExporting && (
+                  <div className='space-y-2'>
+                    <div className='flex items-center gap-2 text-sm font-medium text-foreground'>
+                      <Loader2
+                        className='h-4 w-4 animate-spin text-primary'
+                        aria-hidden='true'
+                      />
+                      <span>{activeStageLabel}</span>
+                    </div>
+                    {showProgress && (
+                      <>
+                        <Progress value={exportJob?.progressPercent ?? 0} />
+                        <p className='text-xs text-muted-foreground'>
+                          {Math.min(
+                            exportJob?.processed ?? 0,
+                            exportJob?.total ?? 0,
+                          ).toLocaleString()}{" "}
+                          of {(exportJob?.total ?? 0).toLocaleString()} products
+                          processed
+                        </p>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {exportError && (
+                  <div className='flex items-start gap-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2.5 text-sm text-danger-text'>
+                    <AlertTriangle
+                      className='mt-0.5 h-4 w-4 flex-shrink-0'
+                      aria-hidden='true'
+                    />
+                    <span>{exportError}</span>
+                  </div>
+                )}
+
+                {exportSummary && !isExporting && (
+                  <div className='space-y-4'>
+                    <div className='flex items-start gap-2 text-sm font-medium text-success-text'>
+                      <CheckCircle2
+                        className='mt-0.5 h-4 w-4 flex-shrink-0'
+                        aria-hidden='true'
+                      />
+                      <span>
+                        Duplicate check completed. Your clean CSV is ready.
+                      </span>
+                    </div>
+                    <div className='grid grid-cols-2 gap-2 sm:grid-cols-4'>
+                      <SummaryStat
+                        label='Total scanned'
+                        value={exportSummary.totalScanned}
+                      />
+                      <SummaryStat
+                        label='Unique found'
+                        value={exportSummary.uniqueProducts}
+                      />
+                      <SummaryStat
+                        label='Duplicates removed'
+                        value={exportSummary.duplicatesRemoved}
+                      />
+                      <SummaryStat
+                        label='Final export count'
+                        value={exportSummary.exportedProducts}
+                      />
+                    </div>
+                    <div className='flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground'>
+                      {summaryFileSize && (
+                        <span>
+                          File size:{" "}
+                          <span className='font-medium text-foreground'>
+                            {summaryFileSize}
+                          </span>
+                        </span>
+                      )}
+                      {completedFilename && (
+                        <span>
+                          File:{" "}
+                          <span className='font-medium text-foreground'>
+                            {completedFilename}
+                          </span>
+                        </span>
+                      )}
+                      {exportSummary.skippedNonJpg > 0 && (
+                        <span>
+                          Skipped (non-JPG image):{" "}
+                          <span className='font-medium text-foreground'>
+                            {exportSummary.skippedNonJpg}
+                          </span>
+                        </span>
+                      )}
+                      {exportSummary.unverifiedIdentity > 0 && (
+                        <span>
+                          Kept with unverifiable identity:{" "}
+                          <span className='font-medium text-foreground'>
+                            {exportSummary.unverifiedIdentity}
+                          </span>
+                        </span>
+                      )}
+                      {exportSummary.invalidUrls > 0 && (
+                        <span>
+                          Invalid product URLs:{" "}
+                          <span className='font-medium text-foreground'>
+                            {exportSummary.invalidUrls}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                    <Button
+                      variant='outline'
+                      size='sm'
+                      onClick={handleDownloadCompleted}
+                      disabled={!completedJobId || isDownloading}>
+                      {isDownloading ?
+                        <>
+                          <Loader2 className='mr-2 h-4 w-4 animate-spin' />{" "}
+                          Preparing download...
+                        </>
+                      : <>
+                          <Download className='mr-2 h-4 w-4' /> Download clean CSV
+                        </>
+                      }
+                    </Button>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
           <Card className='flex h-full flex-col overflow-hidden'>
             <CardHeader className='flex flex-row items-center justify-between space-y-0 border-b border-border'>
               <CardTitle className='flex items-center gap-2'>
@@ -437,6 +818,17 @@ export function CSVExportsPage() {
                   {totalProducts}
                 </span>{" "}
                 total products will be exported
+                {previewSummary && previewSummary.duplicatesRemoved > 0 && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <span className='font-semibold text-foreground'>
+                      {previewSummary.duplicatesRemoved}
+                    </span>{" "}
+                    duplicates removed from{" "}
+                    {previewSummary.totalScanned} scanned
+                  </>
+                )}
                 {skippedProducts > 0 &&
                   ` · ${skippedProducts} skipped (image is not JPG)`}
               </span>
@@ -509,6 +901,26 @@ export function CSVExportsPage() {
       </Card>
     </div>
   );
+}
+
+function SummaryStat({ label, value }: { label: string; value: number }) {
+  return (
+    <div className='rounded-lg border border-border bg-surface-secondary/60 px-3 py-2'>
+      <p className='text-[11px] font-medium uppercase tracking-wide text-muted-foreground'>
+        {label}
+      </p>
+      <p className='mt-0.5 text-lg font-semibold tabular-nums text-foreground'>
+        {value.toLocaleString()}
+      </p>
+    </div>
+  );
+}
+
+function formatBytes(bytes?: number): string | null {
+  if (bytes == null || !Number.isFinite(bytes)) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function extractErrorMessage(error: unknown): string {

@@ -93,6 +93,13 @@ router.delete("/products", requireAuth, wrap(prodCtrl.deleteProducts));
 
 /* CSV Export - protected */
 router.post("/export/preview", requireAuth, wrap(prodCtrl.previewExport));
+router.post("/export/jobs", requireAuth, wrap(prodCtrl.createCleanExportJob));
+router.get(
+  "/export/jobs/:id/download",
+  requireAuth,
+  wrap(prodCtrl.downloadCleanExportJob),
+);
+router.get("/export/jobs/:id", requireAuth, wrap(prodCtrl.getCleanExportJob));
 router.post("/export", requireAuth, wrap(prodCtrl.exportProducts));
 router.get("/export/logs", requireAuth, wrap(prodCtrl.getExportLogs));
 
